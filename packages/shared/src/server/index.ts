@@ -155,4 +155,5 @@ export * from "./deletionGuard";
 export * from "./analytics-integrations/types";
 export * from "./source-control/validateGitRepoUrl";
 export * from "./source-control/types";
+export * from "./source-control/git/githubProvider";
 export * from "./source-control/serialization/promptAdapter";
