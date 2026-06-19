@@ -112,6 +112,7 @@ model Organization {
   surveys                          Survey[]
   cloudSpendAlerts                 CloudSpendAlert[]
   verifiedDomains                  VerifiedDomain[]
+  sourceControlConfig              SourceControlConfig?
 
   @@map("organizations")
 }
@@ -123,6 +124,7 @@ model Project {
   updatedAt                 DateTime                    @default(now()) @updatedAt @map("updated_at")
   deletedAt                 DateTime?                   @map("deleted_at")
   name                      String
+  projectKey                String?                     @map("project_key")
   retentionDays             Int?                        @map("retention_days")
   hasTraces                 Boolean                     @default(false) @map("has_traces")
   metadata                  Json?
@@ -175,6 +177,7 @@ model Project {
   InAppAgentConversation    InAppAgentConversation[]
   InAppAgentEvent           InAppAgentEvent[]
   InAppAgentRun             InAppAgentRun[]
+  protectedEntities         ProtectedEntity[]
 
   @@index([orgId])
   @@map("projects")
@@ -1833,4 +1836,107 @@ model CloudSpendAlert {
 
   @@index([orgId])
   @@map("cloud_spend_alerts")
+}
+
+// ─── Source Control ──────────────────────────────────────────────────────────
+
+enum SourceControlProvider {
+  GITHUB
+  GITLAB
+}
+
+enum SourceControlInstanceMode {
+  READ_WRITE
+  READ_ONLY
+}
+
+enum ProtectedEntityType {
+  PROMPT
+  DATASET
+  EVALUATOR
+  EVAL_JOB
+}
+
+enum ProtectedEntityStatus {
+  PROTECTING
+  PROTECTED
+  UNPROTECTING
+}
+
+enum SourceControlChangeStatus {
+  OPEN
+  MERGED
+  CLOSED
+  CONFLICT
+}
+
+model SourceControlConfig {
+  id            String                    @id @default(cuid())
+  createdAt     DateTime                  @default(now()) @map("created_at")
+  updatedAt     DateTime                  @default(now()) @updatedAt @map("updated_at")
+  orgId         String                    @unique @map("org_id")
+  organization  Organization              @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  provider      SourceControlProvider
+  repoUrl       String                    @map("repo_url")
+  defaultBranch String                    @default("main") @map("default_branch")
+  auth          String // encrypted PAT / app credentials
+  instanceName  String                    @map("instance_name")
+  instanceMode  SourceControlInstanceMode @default(READ_WRITE) @map("instance_mode")
+  syncEnabled   Boolean                   @default(true) @map("sync_enabled")
+  lastSyncedSha String?                   @map("last_synced_sha")
+
+  @@map("source_control_configs")
+}
+
+model ProtectedEntity {
+  id              String                @id @default(cuid())
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @default(now()) @updatedAt @map("updated_at")
+  sourceControlId String                @unique @map("source_control_id") // stable cross-instance identity (UUID), spec D10
+  projectId       String                @map("project_id")
+  project         Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectKey      String                @map("project_key")
+  entityType      ProtectedEntityType   @map("entity_type")
+  entityName      String                @map("entity_name")
+  status          ProtectedEntityStatus
+  repoPath        String                @map("repo_path")
+
+  @@unique([projectId, entityType, entityName])
+  @@index([projectId])
+  @@map("protected_entities")
+}
+
+model SourceControlChange {
+  id         String                    @id @default(cuid())
+  createdAt  DateTime                  @default(now()) @map("created_at")
+  updatedAt  DateTime                  @default(now()) @updatedAt @map("updated_at")
+  orgId      String                    @map("org_id")
+  projectId  String                    @map("project_id")
+  branchName String                    @map("branch_name")
+  status     SourceControlChangeStatus @default(OPEN)
+  prUrl      String?                   @map("pr_url")
+  prNumber   Int?                      @map("pr_number")
+  baseSha    String                    @map("base_sha")
+  createdBy  String                    @map("created_by")
+  entities   Json // denormalized logical-id list (audit snapshot)
+
+  drafts SourceControlDraft[]
+
+  @@index([projectId])
+  @@map("source_control_changes")
+}
+
+model SourceControlDraft {
+  id           String              @id @default(cuid())
+  createdAt    DateTime            @default(now()) @map("created_at")
+  updatedAt    DateTime            @default(now()) @updatedAt @map("updated_at")
+  changeId     String              @map("change_id")
+  change       SourceControlChange @relation(fields: [changeId], references: [id], onDelete: Cascade)
+  projectKey   String              @map("project_key")
+  entityType   ProtectedEntityType @map("entity_type")
+  entityName   String              @map("entity_name")
+  draftContent Json                @map("draft_content")
+
+  @@index([changeId])
+  @@map("source_control_drafts")
 }
