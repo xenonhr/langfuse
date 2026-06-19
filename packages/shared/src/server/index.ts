@@ -153,3 +153,4 @@ export * from "./utils/formatAuthProvider";
 export * from "./traceDeletionProcessor";
 export * from "./deletionGuard";
 export * from "./analytics-integrations/types";
+export * from "./source-control/validateGitRepoUrl";
