@@ -340,3 +340,25 @@ This document is the **research/reverse-engineering** deliverable. The next deli
 3. **Write the implementation plan.**
 
 The guiding adaptation thesis from the mapping: Langfuse should **not** clone Retool's external-Git/PR architecture wholesale (it inherits Retool's unresolved fragilities — linear-history requirement, undocumented merge-strategy compatibility, brittle out-of-band recovery). Langfuse already has the strongest primitive Retool lacks an internal version of — **immutable versions + label-based instant deploy** — plus an audit log and additive RBAC. The highest-leverage path is to **generalize the prompt model (immutable versions + protected labels + commit messages + readable diff) across entities, add an internal promotion/approval workflow with a dedicated RBAC scope, and add deployment-target semantics** — capturing Retool's *governance outcomes* with a much smaller, DB-native surface.
+
+---
+
+# Part F — Live-repo validation (CialDNB/retool-apps, 2026-06-20)
+
+The reverse-engineered model was checked against a **real Retool source-control repository** (~5,600 tracked files) cloned to a temp dir. This validates the inferred model and feeds the spec's v3 revisions.
+
+## Confirmed
+- **Serialization:** Toolscript `.rsx` (1,238 files) is real; `.gitattributes` sets `*.rsx linguist-language=TSX` — which explains the `.rsx`-vs-`.tsx` doc inconsistency Part A flagged. App = `main.rsx` (`<App><Include src="./src/page1.rsx"/></App>`) + `metadata.json` + `src/*.rsx` (components) + `lib/*.{sql,soql,js,query,json}` (extracted bodies). Dominant metadata format is `.yml` (1,088 files).
+- **Secrets:** resources are tracked `environment: "production"` only, and **true secrets are omitted** — the demo S3 resource serialized `s3_access_key_id` (non-secret id, len 20) but `s3_secret_access_key_id` as an empty string. Confirms "secrets never serialized" for the genuinely-secret fields.
+- **Topology:** a single shared repo; branch-per-change named **`<user>/<op>-commit-<shorthash>`** (`protect-commit`, `unprotect-commit`, `update-commit`), plus many human feature branches.
+- **Protection membership:** `.retool/protected-apps.yaml` is literally just `version: 2.0.0` — a **format-version marker, not a registry**. Protection is determined by **presence in the repo** (validates the spec's DB `ProtectedEntity` table for membership rather than a repo manifest list).
+- A protect/update commit also bootstraps `.gitattributes`, `README.md`, `.vscode/settings.json`, and the format marker, and adds large machine files (`.positions.json` ~277 lines, `functions.rsx`, per-page `.positions/`).
+
+## Surprises → spec v3 changes
+1. **Cross-references use stable UUIDs, not names.** A query's `metadata.json` is `{ uuid, resourceName: "<uuid>", version }` — `resourceName` is the resource's **UUID**, and the query folder is `<name>-<uuid8>` (the uuid prefix). Retool keeps UUIDs identical across instances rather than rewriting names. → **Spec D10 / §6.2 / §5.4 revised** to a stable `sourceControlId` UUID identity; the prior logical-name-rewriting approach is dropped. Renames become allowed (identity survives).
+2. **`.gitattributes` is a diff-quality tool.** Retool marks `.positions.json`/`.mobile_positions.json`/`.defaults.json` as `linguist-generated=true` so GitHub collapses them in PR diffs. → **Spec D11 / §5.2 / §6.4** add `.gitattributes` + first-protect bootstrap.
+3. **Name encoding.** Query paths URL-encode names (`count%20per%20week`, `%5BAutobahn%5D`); apps/resources use raw names with spaces (`[demo] s3`). → Spec §5.2 standardizes on `<url-encoded-name>-<uuid8>`.
+4. **Multi-instance is the minority case.** This org has **no `manifests/` or `dist/`** — only the protect/branch/PR base. → Reinforces the spec's phasing (base first; manifests are a later layer).
+
+## ⚠️ Security finding (the inspected repo, not Langfuse)
+While verifying the secrets claim, app/query **logic** was found to contain hardcoded secrets — a ~60-char bearer token inlined in a query's REST `Authorization` header (`queries/query1-dfb62e15/query.rsx`), plus ~3 files with `Bearer <token>` values — committed in plaintext and immutable in git history. This is exactly the leak the spec's §16.3 warns about and validates §16.4 (mandatory pre-commit secret scan + consented data-export). **Recommendation to the repo owner: rotate those tokens and move them to Retool-managed resource auth / secrets.**

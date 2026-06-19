@@ -8,7 +8,23 @@
 
 **Tech Stack:** TypeScript monorepo (pnpm + turbo), Next.js + tRPC (web), BullMQ + Node (worker), Prisma + Postgres (`@langfuse/shared`), Vitest, GitHub REST API (Git Data API for commits).
 
-**Spec:** `docs/superpowers/specs/2026-06-18-langfuse-source-control-design.md` (v2). This plan implements **Phase 1 of §19** only. Phases 2–6 (release-version identity + HMAC integrity, manifests/promotion, datasets/evaluators, eval-jobs, diff UI + GitLab + public API) get their own plans. **UI wiring is also a separate plan** — Phase 1 is driven and tested via tRPC + the worker.
+**Spec:** `docs/superpowers/specs/2026-06-18-langfuse-source-control-design.md` (**v3**). This plan implements **Phase 1 of §19** only. Phases 2–6 (release-version identity + HMAC integrity, manifests/promotion, datasets/evaluators, eval-jobs, diff UI + GitLab + public API) get their own plans. **UI wiring is also a separate plan** — Phase 1 is driven and tested via tRPC + the worker.
+
+## Live-repo validation revisions (v1.1) — apply throughout
+
+After validating against a real Retool repo (spec §1.4), the **stable-UUID identity model (spec D10)** is adopted. Apply these deltas across the tasks below (the Task-1 schema/test already reflect them):
+
+- **`ProtectedEntity` gains `sourceControlId String @unique @map("source_control_id")`** — a UUID, the cross-instance identity. It is `@unique` and **required**; generate it with `uuidv4()` at protect time and **preserve it on sync** (a downstream instance creates its `ProtectedEntity` with the *same* `sourceControlId` read from the repo, never a fresh one). Every `protectedEntity.create(...)` (tests included) must set it.
+- **Repo paths become `<projectKey>/prompts/<urlEncode(name)>-<uuid8>.yaml`** (and `.prompt.txt`), where `uuid8 = sourceControlId.slice(0,8)`. Update the Task 3 path helpers `yamlPath`/`textBodyPath` to take `(projectKey, name, sourceControlId)` and apply `encodeURIComponent(name)` + `-${sourceControlId.slice(0,8)}`.
+- **Serialization embeds `sourceControlId`.** `serializePrompt` (Task 3) takes an extra `sourceControlId` field and writes it into the `metadata` (`meta.sourceControlId = input.sourceControlId`); `deserializePrompt` returns it. The sync (Task 8) reads `sourceControlId` from the deserialized metadata and upserts `ProtectedEntity` by it.
+- **`protectPrompt` (Task 7)** generates `const sourceControlId = uuidv4()` (import `{ v4 as uuidv4 } from "uuid"`), passes it to `serializePrompt`, uses it in the branch name and `repoPath`, and writes it on the `ProtectedEntity` upsert (`where: { sourceControlId }` once the unique exists, or keep the compound-unique upsert and set `sourceControlId` in `create`).
+- **Renames are allowed** (identity = UUID): do **not** add a rename-lock. Keep the delete-of-protected and direct-edit blocks (Task 6).
+- **Repo bootstrap (spec D11):** on the first protect into a fresh repo, the Publisher also commits `.gitattributes` (see below), `README.md`, and `.langfuse/source-control.yaml`. Add a small `bootstrapFiles()` helper in `protectService.ts` that includes these in the initial protect commit when absent. The `.gitattributes` content:
+  ```
+  # Collapse machine-generated/positional files in PR diffs
+  **/*.positions.json linguist-generated=true
+  ```
+  (Langfuse has no positional files yet, but ship the convention so future generated artifacts are pre-marked.)
 
 ## Global Constraints
 
@@ -98,20 +114,22 @@ describe("source control schema", () => {
 
     const entity = await prisma.protectedEntity.create({
       data: {
+        sourceControlId: uuidv4(),
         projectId: project.id,
         projectKey: "sc-proj",
         entityType: "PROMPT",
         entityName: "summarizer",
         status: "PROTECTED",
-        repoPath: "sc-proj/prompts/summarizer.yaml",
+        repoPath: "sc-proj/prompts/summarizer-abc12345.yaml",
       },
     });
     expect(entity.status).toBe("PROTECTED");
 
-    // unique on (projectId, entityType, entityName)
+    // unique on (projectId, entityType, entityName) — distinct sourceControlId still rejects
     await expect(
       prisma.protectedEntity.create({
         data: {
+          sourceControlId: uuidv4(),
           projectId: project.id,
           projectKey: "sc-proj",
           entityType: "PROMPT",
@@ -196,16 +214,17 @@ model SourceControlConfig {
 }
 
 model ProtectedEntity {
-  id          String                @id @default(cuid())
-  createdAt   DateTime              @default(now()) @map("created_at")
-  updatedAt   DateTime              @default(now()) @updatedAt @map("updated_at")
-  projectId   String                @map("project_id")
-  project     Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  projectKey  String                @map("project_key")
-  entityType  ProtectedEntityType   @map("entity_type")
-  entityName  String                @map("entity_name")
-  status      ProtectedEntityStatus
-  repoPath    String                @map("repo_path")
+  id              String                @id @default(cuid())
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @default(now()) @updatedAt @map("updated_at")
+  sourceControlId String                @unique @map("source_control_id") // stable cross-instance identity (UUID), spec D10
+  projectId       String                @map("project_id")
+  project         Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectKey      String                @map("project_key")
+  entityType      ProtectedEntityType   @map("entity_type")
+  entityName      String                @map("entity_name")
+  status          ProtectedEntityStatus
+  repoPath        String                @map("repo_path")
 
   @@unique([projectId, entityType, entityName])
   @@index([projectId])

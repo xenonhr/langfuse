@@ -1,10 +1,12 @@
 # Langfuse Source Control — Design Spec
 
 **Date:** 2026-06-18
-**Status:** Draft **v2** (post adversarial review; ready for human review)
+**Status:** Draft **v3** (post adversarial review + live-repo validation; ready for human review)
 **Research basis:** `docs/superpowers/research/2026-06-18-retool-source-control-research.md`
 **Working name:** "Langfuse Source Control" (LSC)
 
+> **v3 changelog:** Validated against a live Retool repo (CialDNB/retool-apps, §1.4). Adopted Retool's **stable-UUID identity** (D10): each protected entity carries a `sourceControlId` UUID identical across instances; cross-references use it; repo path = `<url-encoded-name>-<uuid8>`; **renames are allowed** (identity survives) — this replaces the prior logical-name reference-rewriting in §5.4. Added **repo conventions** (D11): `.gitattributes` with generated-file marking + first-protect bootstrap scaffolding.
+>
 > **v2 changelog:** Rewritten after a 5-lens adversarial review (consistency, repo-feasibility, research-fidelity, security, completeness) whose repo claims were verified against the schema. Major additions: a canonical **released-version identity** model (§6.5); a named **Publisher** component and "only the authoring instance writes the repo" rule (§3, §6.4); server-side **org↔repo binding** + locked tenant-isolation constraints (§16.1); **integrity + safe-parsing + data-export/PII** model (§16.2–16.4); **full-transport SSRF** validation (§16.5); a **protected-write enforcement** helper (§12.4); **bootstrap, reconciliation, and deletion** lifecycles (§10.1–10.3); **cross-instance reference rewriting** (§5.4); dataset-item identity and JobConfiguration materialization corrections (§5.5, §4.5).
 
 ---
@@ -45,6 +47,20 @@ v1 covers four promotable entity types — **prompts, datasets, evaluators (`Eva
 | **D7** | **Repo ↔ org binding** | **Exactly one org per repo; bound server-side (§16.1)** | Closes a cross-org write path; a shared repo with no binding is a tenant-isolation hole. |
 | **D8** | **Project provisioning** | **Projects must be pre-created and mapped before sync (no auto-create)** | A repo entry must never conjure a project; required for tenant isolation. |
 | **D9** | **Repo writer** | **Only the authoring (READ_WRITE) instance's Publisher writes the repo** | Deterministic dist/manifest authorship; READ_ONLY instances only read. |
+| **D10** | **Entity identity** | **Stable `sourceControlId` UUID per protected entity, identical across instances** (Retool-faithful) | Cross-refs use the UUID; path = `<url-encoded-name>-<uuid8>`; renames survive; no name-rewrite graph. Supersedes prior logical-name rewriting. |
+| **D11** | **Repo conventions** | **`.gitattributes` (generated-file marking) + first-protect bootstrap scaffolding** | Keeps PR diffs readable; matches Retool's observed repo layout. |
+
+### 1.4 Live-repo validation (CialDNB/retool-apps)
+
+The model was checked against a real Retool source-control repo (~5,600 files). **Confirmed:** Toolscript `.rsx` + `metadata.json` + `src/` components + `lib/` extracted bodies; resources tracked production-env-only with **true secrets omitted** (e.g. `s3_secret_access_key_id` serialized as `""`, while the non-secret `s3_access_key_id` is present); a single shared repo; branch-per-change named `<user>/<op>-commit-<shorthash>`; and `.retool/protected-apps.yaml` is literally just `version: 2.0.0` — a format marker, so **protection membership = repo presence**, not a registry list (validates using a DB `ProtectedEntity` table for membership).
+
+**Refinements adopted into this spec:**
+- **Identity = stable UUID (D10).** Retool stores cross-references as UUIDs (a query's `metadata.json` → `resourceName: "<uuid>"`) and names entity folders `<human-name>-<uuid8>`. Langfuse adopts a `sourceControlId` UUID per protected entity (§6.2), kept identical across instances by sync — replacing §5.4's logical-name rewriting.
+- **`.gitattributes` + bootstrap (D11).** Retool marks positional/machine files (`.positions.json`, `.mobile_positions.json`, `.defaults.json`) `linguist-generated=true` so GitHub collapses them in PR diffs, and bootstraps `.gitattributes`/`README`/the format-marker on first protect. Langfuse does the same (§5.2, §6.4).
+- **Name encoding.** Names with spaces/special chars (`[demo] s3`, `count per week`) appear in paths; Langfuse URL-encodes the name segment and suffixes `-<uuid8>` for uniqueness/readability (§5.2).
+- **Multi-instance is the minority case.** The inspected org uses no `manifests/`/`dist/` — only the protect/branch/PR base. Reinforces phasing: ship the base first; manifests (§9) are a later layer.
+
+> **Security finding (the inspected repo, not Langfuse):** app/query *logic* contained hardcoded secrets — a bearer token inlined in a query's REST `Authorization` header, plus ~3 files with `Bearer <token>` values. This is exactly the leak §16.3 warns about and validates §16.4's mandatory pre-commit secret scan + consented data-export. (Flagged to the repo owner for rotation.)
 
 ---
 
@@ -55,7 +71,8 @@ v1 covers four promotable entity types — **prompts, datasets, evaluators (`Eva
 | **Instance** | A separate Langfuse **deployment** (own Postgres + ClickHouse + web/worker). **Not** the telemetry `environment`. |
 | **`environment` (existing)** | Langfuse's telemetry/data-filtering axis (`environment String @default("default")`, schema.prisma:390). Untouched. We never call deployment targets "environments." |
 | **Protected entity** | An entity whose definition is owned by the Git repo; editable only via branch → PR. |
-| **Logical id** | Stable cross-instance identity `(projectKey, entityType, name)` — independent of per-instance DB cuid. |
+| **`sourceControlId`** | **A stable UUID assigned to a protected entity, identical on every instance** (Retool-faithful, §6.2). The cross-instance identity and the key for cross-references and `dist/` paths. |
+| **Logical id** | Human-facing locator `(projectKey, entityType, name)` used for repo paths/UX. Identity is `sourceControlId`, **not** the name — so renames are allowed. |
 | **Release version** | **The canonical, repo-authoritative monotonic integer** for an entity (§6.5). What the manifest pins, the `dist/` path uses, and diffs/rollback enumerate. Distinct from per-instance DB sequences (`Prompt.version`, `EvalTemplate.version`). |
 | **Manifest** | Per-instance file pinning each logical id → a **release version** (+ label assignments). |
 | **Release (artifact)** | An immutable, signed serialized snapshot of a release version, under `dist/`, written by the Publisher on merge. |
@@ -118,7 +135,8 @@ All new tables are **org-scoped**. Each deployment has its own Postgres, hence i
 | Field | Type | Notes |
 |---|---|---|
 | `id`, `projectId` (FK) | | |
-| `projectKey` | string **NOT NULL, immutable once PROTECTED** | stable cross-instance path segment (§6.2) |
+| `sourceControlId` | string (UUID) **unique, stable across instances** | the cross-instance identity (D10); embedded in serialization; sync preserves it (never mints a new one) |
+| `projectKey` | string **NOT NULL** | stable cross-instance path segment (§6.2) |
 | `entityType` | enum | `PROMPT \| DATASET \| EVALUATOR \| EVAL_JOB` |
 | `entityName` | string | |
 | `status` | enum | `PROTECTING \| PROTECTED \| UNPROTECTING` (absence ⇒ unprotected). "Open change" is **derived** from `SourceControlChange`, not a stored status. |
@@ -126,7 +144,7 @@ All new tables are **org-scoped**. Each deployment has its own Postgres, hence i
 | `latestReleasedVersion` | int? | **read-through cached mirror** of the repo's max release (§6.5); not the source of truth |
 | `lastSyncedVersion` | int? | release version this instance currently materializes |
 | `lastSyncedSha` | string? | last applied commit SHA |
-| | | `@@unique([projectId, entityType, entityName])` |
+| | | `@@unique([sourceControlId])` and `@@unique([projectId, entityType, entityName])` (name uniqueness within a type) |
 
 ### 4.3 `SourceControlChange` (in-app branch/PR tracking)
 `id, orgId, branchName, status (OPEN|MERGED|CLOSED|CONFLICT), prUrl, prNumber, createdBy, baseSha, entities (jsonb: denormalized logical-id list, audit snapshot only), createdAt, mergedAt`.
@@ -142,7 +160,7 @@ Edits to a protected entity on a branch write **here**, not to the canonical ent
 - **Prompts:** keep full DB version rows (`Prompt.version`); SDK fetch-by-label depends on them. On a given instance, the DB sequence is **local** and decoupled from the release integer (§6.5).
 - **Evaluators (`EvalTemplate`):** already has `version Int` + `@@unique([projectId, name, version])` (schema.prisma:996,1010). Downstream **retains all materialized version rows** (enables DB-native diff/rollback like prompts).
 - **Datasets:** materialized via temporal `DatasetItem` rows (§5.5); no separate version table.
-- **Eval-jobs (`JobConfiguration`):** has **no** `version` field and **no** name-uniqueness (schema.prisma:1046). Materialized **current-only** (the single live config is overwritten by logical id); historical release snapshots live only in `dist/`. v1 adds `@@unique([projectId, jobType, scoreName])`-style logical identity via the adapter rather than a schema `version` column. Eval-jobs are sequenced **last** in v1 (§19) because of cross-instance reference rewriting (§5.4).
+- **Eval-jobs (`JobConfiguration`):** has **no** `version` field and **no** name-uniqueness (schema.prisma:1046). Materialized **current-only** (the single live config is overwritten by logical id); historical release snapshots live only in `dist/`. v1 adds `@@unique([projectId, jobType, scoreName])`-style logical identity via the adapter rather than a schema `version` column. Eval-jobs are sequenced **last** in v1 (§19) because of cross-instance reference resolution (§5.4).
 
 ### 4.7 RBAC scopes (`web/src/features/rbac/constants/projectAccessRights.ts`)
 - `sourceControl:CUD` — **org-level**: connect/disconnect repo, project mappings (admin/owner). Does **not** set `instanceMode` (env-authoritative, §12.3).
@@ -158,21 +176,22 @@ Edits to a protected entity on a branch write **here**, not to the canonical ent
 ### 5.1 Principles & the data-export reality
 - **Canonical, default-omitting, deterministically-ordered** YAML (keys sorted, defaults omitted, stable formatting) so diffs are minimal and readable.
 - **Bodies extracted** to sibling files for readable diffs (prompt text, eval template text, dataset items).
-- **No per-instance ids** in serialized output (cuids differ across instances) — references use logical ids (§5.4). (The manifest pin is the **release version** integer, §6.5 — also not a per-instance id.)
+- **No per-instance cuids** in serialized output — cross-references use the stable `sourceControlId` UUID (§5.4, §6.2), identical on every instance. (The manifest pin is the **release version** integer, §6.5.)
 - **Secrets are never serialized**, but the honest framing is broader: **protecting an entity exports tenant content to an external Git repo, immutably (`dist/` history).** This is surfaced as a **consented data-export at protect time**, not a silent mirror. See §16.3–16.4 for the leak surface (`DatasetItem.input/expectedOutput/metadata`, `JobConfiguration.filter`, prompt/eval bodies) and controls (metadata-only default for dataset items, pre-commit secret scan, region gating).
 
 ### 5.2 File layout
 ```
 <projectKey>/
-  prompts/<name>.yaml            # type, config, label intent, metadata
-  prompts/<name>.prompt.txt | .chat.yaml   # extracted body
-  datasets/<name>.yaml           # dataset metadata
-  datasets/<name>.items.jsonl    # items (one JSON/line; ordered by stable logical key — §5.5)
-  evaluators/<name>.yaml         # EvalTemplate (+ .eval.txt body)
-  eval-jobs/<name>.yaml          # JobConfiguration (refs rewritten to logical ids — §5.4)
-dist/<projectKey>/<type>/<name>/<release>.<ext...>   # immutable, signed release snapshots
+  prompts/<url-enc-name>-<uuid8>.yaml          # type, config, label intent, metadata, sourceControlId
+  prompts/<url-enc-name>-<uuid8>.prompt.txt | .chat.yaml   # extracted body
+  datasets/<url-enc-name>-<uuid8>.yaml + .items.jsonl      # metadata + items (ordered by stable key — §5.5)
+  evaluators/<url-enc-name>-<uuid8>.yaml + .eval.txt       # EvalTemplate + body
+  eval-jobs/<url-enc-name>-<uuid8>.yaml        # JobConfiguration (refs by sourceControlId — §5.4)
+dist/<projectKey>/<type>/<uuid8>/<release>.<ext...>   # immutable, signed releases (keyed by sourceControlId)
 manifests/<instanceName>.yaml
 .langfuse/source-control.yaml    # schemaVersion, orgBindingMarker, projects registry
+.gitattributes                   # positional/generated files marked linguist-generated; bootstrapped on first protect
+README.md                        # bootstrapped on first protect
 ```
 
 ### 5.3 Per-entity adapter interface
@@ -180,22 +199,21 @@ manifests/<instanceName>.yaml
 interface EntitySourceAdapter<T> {
   entityType: EntityType
   listProtectable(projectId): LogicalId[]
-  serialize(entity): SerializedFiles            // default-omitting; rewrite refs → logical ids (§5.4)
-  deserialize(files): EntityDraft               // validate with Zod; rewrite logical ids → local cuids (§5.4)
-  applyToDb(draft, ctx): ApplyResult            // idempotent upsert keyed on logical id; assigns LOCAL version
+  serialize(entity): SerializedFiles            // default-omitting; refs → target sourceControlId (§5.4)
+  deserialize(files): EntityDraft               // validate with Zod; refs resolved by sourceControlId (§5.4)
+  applyToDb(draft, ctx): ApplyResult            // idempotent upsert keyed on sourceControlId; assigns LOCAL version
   listReleases(logicalId): int[]                // reads dist/ tree (§6.1)
   readRelease(logicalId, release): SerializedFiles
   diff(a, b): StructuredDiff                     // §11
 }
 ```
-v1 implements `prompt`, `dataset`, `evaluator`, `eval-job`. `applyToDb` **must be idempotent** and keyed on logical id (never local cuid).
+v1 implements `prompt`, `dataset`, `evaluator`, `eval-job`. `applyToDb` **must be idempotent** and keyed on `sourceControlId` (never local cuid).
 
-### 5.4 Cross-instance reference rewriting (required)
-References between entities use cuids locally but **must serialize to logical ids** and resolve back on apply:
-- `JobConfiguration.evalTemplateId` → `(projectKey, EVALUATOR, name)` (+ release/version intent).
-- `JobConfiguration.filter` dataset references / `targetObject` → `(projectKey, DATASET, name)`.
-- Prompt/evaluator **model connections** → a **logical connection key** (provider + stable connection **name**), never the `LlmApiKeys` cuid or secret.
-- On `applyToDb`, resolve each reference against the target instance's local entities/named connections. **Unresolved reference ⇒ fail that entity's apply** with a typed error (no silent fallback bind). For a missing LLM connection specifically, materialize in a **blocked** state reusing `EvaluatorBlockReason.LLM_CONNECTION_MISSING` and emit a `SyncRun` warning.
+### 5.4 Cross-instance reference resolution (by stable UUID)
+References between entities serialize as the target's **`sourceControlId` UUID** (Retool-faithful — a query references its resource by UUID), never a local cuid or a name. Because `sourceControlId` is identical on every instance (sync preserves it), references resolve without a name-rewriting graph:
+- `JobConfiguration.evalTemplateId` → the evaluator's `sourceControlId`; `filter`/`targetObject` dataset refs → the dataset's `sourceControlId`.
+- Prompt/evaluator **model connections** → a **logical connection key** (provider + stable connection **name**), never the `LlmApiKeys` cuid or secret (connections are not source-controlled in v1).
+- On `applyToDb`, resolve each referenced `sourceControlId` to the local row. **Unresolved reference ⇒ fail that entity's apply** (no silent fallback). For a missing LLM connection, materialize **blocked** reusing `EvaluatorBlockReason.LLM_CONNECTION_MISSING` + a `SyncRun` warning.
 - Consequence: an eval-job depends on its evaluator + dataset already being present at the pinned versions; this interacts with the no-atomic-promotion non-goal (§9.4) — surfaced as a dependency warning at promote time.
 
 ### 5.5 Dataset item identity & temporal versioning
@@ -212,15 +230,17 @@ References between entities use cuids locally but **must serialize to logical id
 - Auth: **fine-grained / single-repo-scoped PAT** (ship first) and **GitHub App** (org-grade). Encrypted at rest; never logged; never returned by `config.get`.
 - Operation set (transport details — `isomorphic-git` vs provider SDK — are an implementation-plan choice): fetch/read-tree-at-ref, create branch, commit files, push, **open PR**, read PR/merge status, **list releases** (read `dist/` tree for a logical id), **read release snapshot**. Every outbound call is SSRF-validated (§16.5).
 
-### 6.2 Project ↔ path mapping (cross-instance identity)
-- `projectKey` is a **stable, org-unique slug**, identical across instances for "the same" project, recorded in `.langfuse/source-control.yaml` and bound to a local project via `SourceControlConfig.projectMappings` (D8). **`Project` gains a `projectKey` column** (it has none today).
-- All repo paths and manifest entries use `projectKey` + entity name, **never** cuids.
+### 6.2 Identity & path mapping (stable UUID)
+- Each protected entity carries a **`sourceControlId` UUID** (D10), assigned at first protect and **identical across instances** — sync creates/updates the local `ProtectedEntity` with the *same* `sourceControlId` from the repo (never a fresh one). It is the cross-instance identity and the key for cross-references (§5.4) and `dist/` paths.
+- `projectKey` is a **stable, org-unique slug**, identical across instances for "the same" project, recorded in `.langfuse/source-control.yaml` and bound to a local project via `SourceControlConfig.projectMappings` (D8). **`Project` gains a `projectKey` column** (none today).
+- Repo paths use `<projectKey>/<type>/<url-encoded-name>-<uuid8>…` (human-readable name + UUID prefix, Retool-style). **Renames are allowed** — the path moves but identity (`sourceControlId`) is unchanged, so references and history survive (replaces the prior rename-lock).
+- Never serialize per-instance cuids.
 
 ### 6.3 Branch model
 - **Single tracked branch** (`main`); no long-lived per-instance branches (D3 uses manifests). Short-lived feature branches per change, created/owned in-app, auto-cleaned after merge.
 
 ### 6.4 Merge = release (intentional simplification of Retool)
-Working files are edited in place on feature branches (readable PR diffs). **On observing its own merged PR, the authoring instance's Publisher** (D9): allocates the next **release version** (§6.5), writes the signed `dist/.../<release>` snapshot, and updates the authoring instance's manifest. No separate "create release" ceremony. (Documented divergence from Retool; revisit if teams want to batch commits per release.) READ_ONLY instances never perform this step.
+Working files are edited in place on feature branches (readable PR diffs). **On observing its own merged PR, the authoring instance's Publisher** (D9): allocates the next **release version** (§6.5), writes the signed `dist/.../<release>` snapshot, and updates the authoring instance's manifest. No separate "create release" ceremony. (Documented divergence from Retool; revisit if teams want to batch commits per release.) READ_ONLY instances never perform this step. On the **first protect** in a fresh repo, the Publisher also bootstraps `.gitattributes` (marking positional/generated files `linguist-generated` so PR diffs collapse them), `README.md`, and `.langfuse/source-control.yaml` — mirroring Retool's repo scaffolding (§1.4).
 
 ### 6.5 Released-version identity (canonical)
 **One integer governs everything cross-instance.** The repo is the sole authority:
@@ -299,16 +319,16 @@ On `config.upsert`: operators **map each repo `projectKey` to a local `Project` 
 ### 10.2 Apply algorithm & reconciliation
 Per changed logical id pinned by this manifest:
 1. `listReleases`/`readRelease` the pinned snapshot from `dist/`; **verify HMAC signature** (§16.2); **safe-parse + Zod-validate** (§16.2); reject on failure.
-2. `deserialize` (rewrite logical ids → local cuids, §5.4) → `applyToDb` (idempotent upsert by logical id; assign local version, §6.5) in its own DB transaction.
+2. `deserialize` (resolve refs by `sourceControlId`, §5.4) → `applyToDb` (idempotent upsert by `sourceControlId`; assign local version, §6.5) in its own DB transaction.
 3. Update `ProtectedEntity.lastSyncedVersion`/`lastSyncedSha`; record per-entity result.
 
-**Reconciliation matrix** over {exists local / not} × {in manifest / not} × {content matches / diverges}: on first protect-sync where a same-named local entity diverges, **repo wins**, but the pre-existing local definition is captured in the `SyncRun`/`AuditLog` for recoverability. Materialize is an idempotent upsert keyed on logical id, never on local cuid.
+**Reconciliation matrix** over {exists local / not} × {in manifest / not} × {content matches / diverges}: on first protect-sync where a same-named local entity diverges, **repo wins**, but the pre-existing local definition is captured in the `SyncRun`/`AuditLog` for recoverability. Materialize is an idempotent upsert keyed on `sourceControlId`, never on local cuid.
 
 ### 10.3 Deletion & cross-instance unprotect
 - Repo-side deletion is a **tombstone** (entry removed from `dist`/manifest).
 - Dropping a manifest entry **does not delete user data** by default: keep the last materialized version and flip `ProtectedEntity` to removed/unprotected.
 - **Unprotect on the authoring instance does not delete** downstream where the manifest still pins the entity.
-- **Local deletion of a PROTECTED entity is blocked** (added to §17 alongside the rename lock) — Retool's "unprotect before delete" rule.
+- **Local deletion of a PROTECTED entity is blocked** (added to §17 alongside the direct-edit block) — Retool's "unprotect before delete" rule.
 
 ### 10.4 Reliability & observability
 - Per-entity **retry with backoff + max-attempts**; a poison (un-deserializable/failed-signature) entry stops re-failing forever by moving to a **quarantined** state after max attempts, alertable rather than silently looping.
@@ -411,8 +431,8 @@ The transport is multiple redirect-following outbound surfaces (bare fetch + pro
 
 ## 17. Edge cases & constraints
 
-### 17.1 Identity locks
-Protected entities cannot be **renamed/moved or deleted** without unprotecting (logical id = name; §10.3). `projectKey` is immutable once protected. Enforced in the entity routers + §12.4 guard.
+### 17.1 Identity & deletion locks
+Identity is the stable `sourceControlId` UUID (D10), so **renames are allowed** — the repo path moves but identity and history survive (Retool rename-locks; we don't need to, because we key on the UUID not the name). **Deleting a PROTECTED entity is still blocked** without unprotecting (§10.3), and direct edits are blocked (§12.4). Enforced in the entity routers + §12.4 guard.
 
 ### 17.2 Merge strategy & history rewrites
 Change detection via **head-SHA delta is robust to squash vs merge-commit** (any new head re-reads the tree at ref; we never diff commit ranges). **Force-push / history rewrite still breaks SHA tracking** — guardrails: require non-force-push branch protection on the tracked branch; detect an unreachable tracked SHA and fall back to **"Deploy latest"** full re-materialize; document a re-import recovery path. (We intentionally avoid Retool's deeper linear-history fragility because Git history is *not* our version store — `dist/` releases are.)
@@ -441,7 +461,7 @@ Entities are untouched until explicitly protected. New Prisma tables/enums + `Pr
 2. **Versioning & integrity:** §6.5 release-version identity, HMAC signing + safe-parse, deployment history (`SyncRun`), reliability/observability (§10.4).
 3. **Manifests & promotion:** per-instance manifests, promotion editor (READ_WRITE only), selective promotion, rollback, READ_ONLY mode, label single-writer (§9.3).
 4. **Datasets + evaluators:** adapters + materialization (temporal items §5.5; `EvalTemplate` versions), reconciliation matrix, deletion lifecycle.
-5. **Eval-jobs (last):** reference rewriting (§5.4) + current-only materialization + blocked-state handling.
+5. **Eval-jobs (last):** reference resolution by `sourceControlId` (§5.4) + current-only materialization + blocked-state handling.
 6. **Diff & polish:** generic diff UI, GitLab provider, GitHub App auth, public API + Fern, data-export consent + region gating, audit-UI filtering (separate deliverable).
 
 ---
@@ -459,10 +479,10 @@ Entities are untouched until explicitly protected. New Prisma tables/enums + `Pr
 
 ## 21. Testing strategy
 
-- **Serialization** round-trip + determinism (stable ordering, esp. dataset items §5.5) + reference-rewriting (§5.4) tests.
+- **Serialization** round-trip + determinism (stable ordering, esp. dataset items §5.5) + reference-resolution (§5.4) tests.
 - **Security:** SSRF negative tests (§16.5); cross-org binding negative test (§16.1); signature-verify + safe-parse (alias bomb, `__proto__`, oversized `items.jsonl`) tests; credential-omission + log-sanitization tests (§16.6); secret-scan blocks (§16.4).
 - **Sync:** release-version allocation (§6.5), prompt version+label materialization, dataset temporal upsert, eval-job reference resolution + blocked state, reconciliation matrix, retry/quarantine, bootstrap unmapped-projectKey failure.
-- **Protection:** §12.4 guard rejects direct mutation across all listed routers; unprotected unaffected; rename/delete locks (§17.1).
+- **Protection:** §12.4 guard rejects direct mutation across all listed routers; unprotected unaffected; delete-of-protected lock + renames-allowed (§17.1).
 - **Promotion/rollback:** selective promotion leaves others untouched; stale-manifest rejection (§9.6); rollback pins prior release + `ROLLBACK` trigger.
 - **RBAC:** scope gating incl. READ_ONLY may not author promotes.
 - **Public API** server tests + Fern regeneration.
@@ -471,7 +491,7 @@ Entities are untouched until explicitly protected. New Prisma tables/enums + `Pr
 ---
 
 ## Appendix A — Retool → Langfuse mapping (condensed)
-Full 22-row mapping in the research doc Part C. Key adaptations: Git substrate kept; **manifests kept** (selective promotion); **integer release versions, repo-authoritative** (no semver; decoupled from per-instance DB sequences); **merge = release** (collapsed, single Publisher); **approval delegated to SCM**; **content export is consented, signed, and SSRF/secret-guarded**; per-entity **adapters** replace Toolscript with default-omitting YAML + extracted bodies + reference rewriting.
+Full 22-row mapping in the research doc Part C. Key adaptations: Git substrate kept; **manifests kept** (selective promotion); **integer release versions, repo-authoritative** (no semver; decoupled from per-instance DB sequences); **merge = release** (collapsed, single Publisher); **approval delegated to SCM**; **content export is consented, signed, and SSRF/secret-guarded**; per-entity **adapters** replace Toolscript with default-omitting YAML + extracted bodies + UUID-based reference resolution.
 
 ## Appendix B — Glossary
 Instance, logical id, **release version**, manifest, release artifact, **Publisher**, **Sync reader**, working file, draft, protected entity — defined in §2 and inline.
