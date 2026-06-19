@@ -1,4 +1,8 @@
 import { fetchWithSecureRedirects } from "../../outbound-url/fetch";
+import {
+  parseOutboundUrl,
+  validateOutboundUrlHost,
+} from "../../outbound-url/validation";
 import type { GitProvider, GitFile } from "../types";
 
 // Parse "https://github.com/acme/repo(.git)" → { owner: "acme", repo: "repo" }
@@ -13,7 +17,22 @@ function parseOwnerRepo(repoUrl: URL): { owner: string; repo: string } {
   return { owner: parts[0], repo: parts[1] };
 }
 
-const GITHUB_MAX_REDIRECTS = 5;
+/**
+ * Redirect-target validator for GitHub API fetches. GitHub REST API endpoints
+ * do not issue redirects in normal operation, so this is never called at
+ * runtime (maxRedirects is 0). It is supplied to satisfy the RedirectOptions
+ * discriminated union that requires redirectValidation when skipValidation is
+ * absent, and would block any unexpected redirect to a private or loopback host.
+ */
+async function validateGitHubApiRedirectUrl(urlString: string): Promise<void> {
+  const url = parseOutboundUrl(urlString);
+  await validateOutboundUrlHost({
+    url,
+    whitelist: { hosts: [], ips: [], ip_ranges: [] },
+    logContext: "GitHub API redirect",
+    shouldSkipDnsCheckForLiteralIps: false,
+  });
+}
 
 export function createGitHubProvider(opts: {
   repoUrl: URL;
@@ -40,10 +59,17 @@ export function createGitHubProvider(opts: {
         },
       },
       {
-        maxRedirects: GITHUB_MAX_REDIRECTS,
-        // api.github.com is a known-trusted endpoint; SSRF validation is not
-        // required here. Redirect targets are still capped to maxRedirects.
-        skipValidation: true,
+        // GitHub REST API endpoints return JSON inline and do not issue
+        // redirects, so maxRedirects: 0 is correct. SSRF validation on the
+        // initial request is active via the connection-time dispatcher injected
+        // by fetchWithSecureRedirects (skipValidation is absent/false).
+        // redirectValidation is required by the RedirectOptions union when
+        // skipValidation is absent; it would fire only on an unexpected 3xx.
+        maxRedirects: 0,
+        redirectValidation: {
+          validateUrl: validateGitHubApiRedirectUrl,
+          logContext: "GitHub API",
+        },
       },
     );
     if (!response.ok) {
@@ -57,26 +83,27 @@ export function createGitHubProvider(opts: {
   return {
     async getHeadSha(branch) {
       const ref = await gh<{ object: { sha: string } }>(
-        `/git/ref/heads/${encodeURIComponent(branch)}`,
+        `/git/refs/heads/${encodeURIComponent(branch)}`,
       );
       return ref.object.sha;
     },
 
     async readPromptFiles(ref, projectKey) {
-      const tree = await gh<{ tree: { path: string; type: string }[] }>(
-        `/git/trees/${encodeURIComponent(ref)}?recursive=1`,
-      );
+      const tree = await gh<{
+        tree: { path: string; type: string; sha: string }[];
+      }>(`/git/trees/${encodeURIComponent(ref)}?recursive=1`);
       const prefix = `${projectKey}/prompts/`;
       const wanted = tree.tree.filter(
         (t) => t.type === "blob" && t.path.startsWith(prefix),
       );
       const files: GitFile[] = [];
       for (const t of wanted) {
+        // Use the Git Data Blobs API (/git/blobs/{sha}) instead of the Contents
+        // API (/contents/{path}). The Contents API returns empty content for
+        // files >1 MB and requires fetching a download_url instead; the Blobs
+        // API always returns the full base64-encoded content regardless of size.
         const blob = await gh<{ content: string; encoding: string }>(
-          `/contents/${t.path
-            .split("/")
-            .map(encodeURIComponent)
-            .join("/")}?ref=${encodeURIComponent(ref)}`,
+          `/git/blobs/${t.sha}`,
         );
         files.push({
           path: t.path,
