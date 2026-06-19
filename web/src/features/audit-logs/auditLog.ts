@@ -46,6 +46,7 @@ export type AuditableResource =
   | "cloudSpendAlert"
   | "verifiedDomain"
   | "ssoConfig"
+  | "sourceControl"
   // legacy resources
   | "membership";
 

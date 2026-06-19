@@ -12,6 +12,7 @@ export const organizationScopes = [
   "organizationMembers:CUD",
   "langfuseCloudBilling:CRUD",
   "auditLogs:read",
+  "sourceControl:CUD",
 ] as const;
 
 // type string of all Resource:Action, e.g. "organizationMembers:read"
@@ -28,6 +29,7 @@ export const organizationRoleAccessRights: Record<Role, OrganizationScope[]> = {
     "organizationMembers:read",
     "langfuseCloudBilling:CRUD",
     "auditLogs:read",
+    "sourceControl:CUD",
   ],
   ADMIN: [
     "projects:create",
@@ -36,6 +38,7 @@ export const organizationRoleAccessRights: Record<Role, OrganizationScope[]> = {
     "organizationMembers:CUD",
     "organizationMembers:read",
     "auditLogs:read",
+    "sourceControl:CUD",
   ],
   MEMBER: ["organizationMembers:read"],
   VIEWER: [],

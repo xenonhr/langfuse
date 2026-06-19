@@ -516,6 +516,12 @@ const EnvSchema = z.object({
     .transform((s) =>
       s ? s.split(",").map((h) => h.toLowerCase().trim()) : [],
     ),
+
+  // Source Control
+  LANGFUSE_SC_INSTANCE: z.string().optional(),
+  LANGFUSE_SC_INSTANCE_MODE: z
+    .enum(["READ_WRITE", "READ_ONLY"])
+    .default("READ_WRITE"),
 });
 
 export type SharedEnv = z.infer<typeof EnvSchema>;
