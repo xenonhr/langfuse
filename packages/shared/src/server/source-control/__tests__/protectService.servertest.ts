@@ -91,6 +91,33 @@ describe("protectPrompt", () => {
     });
     expect(change?.status).toBe("OPEN");
 
+    // --- Re-protect: sourceControlId must be STABLE (spec D10) ---
+    const peBefore = await prisma.protectedEntity.findFirstOrThrow({
+      where: { projectId: project.id, entityName: "sum" },
+    });
+    const git2 = fakeGit();
+    await protectPrompt({
+      prisma,
+      gitProvider: git2,
+      orgId: org.id,
+      projectId: project.id,
+      projectKey: "p-proj",
+      defaultBranch: "main",
+      promptName: "sum",
+      createdBy: "u1",
+    });
+    const peAfter = await prisma.protectedEntity.findFirstOrThrow({
+      where: { projectId: project.id, entityName: "sum" },
+    });
+    expect(peAfter.sourceControlId).toBe(peBefore.sourceControlId); // stable identity
+    const stableUuid8 = peAfter.sourceControlId.slice(0, 8);
+    // committed files on re-protect use the SAME uuid8 as the DB record
+    const paths2: string[] = git2.commits[0].files.map((f: any) => f.path);
+    expect(paths2).toContain(`p-proj/prompts/sum-${stableUuid8}.yaml`);
+    expect(peAfter.repoPath).toBe(`p-proj/prompts/sum-${stableUuid8}.yaml`);
+    // re-protect into a non-fresh repo does NOT re-bootstrap
+    expect(paths2).not.toContain(".gitattributes");
+
     await prisma.organization.delete({ where: { id: org.id } });
   });
 });

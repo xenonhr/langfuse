@@ -89,10 +89,22 @@ export async function protectPrompt(args: {
   });
   if (!prompt) throw new Error(`Prompt "${promptName}" not found`);
 
-  // 2. Generate a stable cross-instance identity (spec D10) and serialize. The
-  //    sourceControlId threads through the serialized file paths, the entity's
-  //    repoPath, and the protect branch name.
-  const sourceControlId = uuidv4();
+  // 2. Resolve a stable cross-instance identity (spec D10). On re-protect we
+  //    REUSE the existing sourceControlId so committed file paths and
+  //    ProtectedEntity.repoPath always reference the same uuid8 prefix. On
+  //    first protect we generate a fresh UUID. The lookup must happen BEFORE
+  //    the bootstrap count check so that count still reflects the pre-upsert
+  //    state (bootstrap only fires when the org has zero ProtectedEntity rows).
+  const existing = await prisma.protectedEntity.findUnique({
+    where: {
+      projectId_entityType_entityName: {
+        projectId,
+        entityType: "PROMPT",
+        entityName: promptName,
+      },
+    },
+  });
+  const sourceControlId = existing?.sourceControlId ?? uuidv4();
   const { files: promptFiles } = serializePrompt({
     projectKey,
     name: prompt.name,
@@ -138,6 +150,8 @@ export async function protectPrompt(args: {
   );
 
   // 5. Record DB state.
+  // TODO(phase-2): no rollback if a DB write fails after the PR opens; the
+  // reconciliation job recovers OPEN changes with no ProtectedEntity.
   const change = await prisma.sourceControlChange.create({
     data: {
       orgId,
@@ -173,7 +187,7 @@ export async function protectPrompt(args: {
       status: "PROTECTING",
       repoPath,
     },
-    update: { status: "PROTECTING" },
+    update: { status: "PROTECTING", repoPath },
   });
 
   return { branchName, prUrl: pr.url, changeId: change.id };
