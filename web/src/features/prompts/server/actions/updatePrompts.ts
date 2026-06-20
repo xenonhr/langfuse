@@ -1,4 +1,8 @@
-import { logger, PromptService } from "@langfuse/shared/src/server";
+import {
+  logger,
+  PromptService,
+  assertEntityEditable,
+} from "@langfuse/shared/src/server";
 import { removeLabelsFromPreviousPromptVersions } from "@/src/features/prompts/server/utils/updatePromptLabels";
 import { InvalidRequestError, LangfuseNotFoundError } from "@langfuse/shared";
 import { prisma, Prisma } from "@langfuse/shared/src/db";
@@ -15,6 +19,13 @@ export type UpdatePromptParams = {
 
 export const updatePrompt = async (params: UpdatePromptParams) => {
   const { promptName, projectId, promptVersion, newLabels, user } = params;
+
+  await assertEntityEditable({
+    prisma,
+    projectId,
+    entityType: "PROMPT",
+    entityName: promptName,
+  });
 
   logger.info(
     `Updating prompt ${promptName} in project ${projectId} version ${promptVersion} with labels ${newLabels}`,

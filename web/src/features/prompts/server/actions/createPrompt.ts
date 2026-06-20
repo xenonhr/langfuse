@@ -19,6 +19,7 @@ import {
   escapeSqlLikePattern,
   redis,
   extractPlaceholderNames,
+  assertEntityEditable,
 } from "@langfuse/shared/src/server";
 import { promptChangeEventSourcing } from "@/src/features/prompts/server/promptChangeEventSourcing";
 
@@ -84,6 +85,13 @@ export const createPrompt = async ({
   commitMessage,
   user,
 }: CreatePromptParams) => {
+  await assertEntityEditable({
+    prisma,
+    projectId,
+    entityType: "PROMPT",
+    entityName: name,
+  });
+
   const latestPrompt = await prisma.prompt.findFirst({
     where: { projectId, name },
     orderBy: [{ version: "desc" }],

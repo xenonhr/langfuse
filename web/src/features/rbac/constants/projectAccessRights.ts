@@ -80,6 +80,8 @@ export const projectScopes = [
 
   "monitors:read",
   "monitors:CUD",
+
+  "sourceControl:protect",
 ] as const;
 
 // type string of all Resource:Action, e.g. "members:read"
@@ -141,6 +143,7 @@ export const projectRoleAccessRights: Record<Role, ProjectScope[]> = {
     "automations:read",
     "monitors:read",
     "monitors:CUD",
+    "sourceControl:protect",
   ],
   ADMIN: [
     "project:read",
@@ -196,6 +199,7 @@ export const projectRoleAccessRights: Record<Role, ProjectScope[]> = {
     "automations:read",
     "monitors:read",
     "monitors:CUD",
+    "sourceControl:protect",
   ],
   MEMBER: [
     "project:read",

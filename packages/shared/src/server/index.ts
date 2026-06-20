@@ -158,3 +158,4 @@ export * from "./source-control/types";
 export * from "./source-control/git/githubProvider";
 export * from "./source-control/serialization/promptAdapter";
 export * from "./source-control/config";
+export * from "./source-control/protectedEntityService";

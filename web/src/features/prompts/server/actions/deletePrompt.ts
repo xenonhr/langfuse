@@ -1,6 +1,10 @@
 import { InvalidRequestError, LangfuseNotFoundError } from "@langfuse/shared";
 import { prisma, type Prompt } from "@langfuse/shared/src/db";
-import { PromptService, redis } from "@langfuse/shared/src/server";
+import {
+  PromptService,
+  redis,
+  assertEntityEditable,
+} from "@langfuse/shared/src/server";
 
 export type DeletePromptParams = {
   promptName: string;
@@ -12,6 +16,13 @@ export type DeletePromptParams = {
 
 export const deletePrompt = async (params: DeletePromptParams) => {
   const { promptName, projectId, version, label, promptVersions } = params;
+
+  await assertEntityEditable({
+    prisma,
+    projectId,
+    entityType: "PROMPT",
+    entityName: promptName,
+  });
 
   if (version && label) {
     throw new InvalidRequestError("Cannot specify both version and label");
