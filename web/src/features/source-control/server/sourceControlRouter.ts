@@ -2,15 +2,20 @@ import { z } from "zod";
 import {
   createTRPCRouter,
   protectedOrganizationProcedure,
+  protectedProjectProcedure,
 } from "@/src/server/api/trpc";
 import { throwIfNoOrganizationAccess } from "@/src/features/rbac/utils/checkOrganizationAccess";
+import { throwIfNoProjectAccess } from "@/src/features/rbac/utils/checkProjectAccess";
 import { auditLog } from "@/src/features/audit-logs/auditLog";
 import { InvalidRequestError } from "@langfuse/shared";
 import { env } from "@langfuse/shared/src/env";
 import {
   validateGitRepoUrl,
   encryptAuth,
+  decryptAuth,
   maskConfig,
+  createGitHubProvider,
+  protectPrompt,
 } from "@langfuse/shared/src/server";
 
 const configRouter = createTRPCRouter({
@@ -110,6 +115,63 @@ const configRouter = createTRPCRouter({
     }),
 });
 
+const entityRouter = createTRPCRouter({
+  protect: protectedProjectProcedure
+    .input(
+      z.object({
+        projectId: z.string(),
+        entityType: z.literal("PROMPT"),
+        entityName: z.string(),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      throwIfNoProjectAccess({
+        session: ctx.session,
+        projectId: input.projectId,
+        scope: "sourceControl:protect",
+      });
+
+      const project = await ctx.prisma.project.findUniqueOrThrow({
+        where: { id: input.projectId },
+      });
+      const config = await ctx.prisma.sourceControlConfig.findUnique({
+        where: { orgId: project.orgId },
+      });
+      if (!config) {
+        throw new InvalidRequestError(
+          "Source control is not configured for this organization",
+        );
+      }
+
+      // Re-validate the stored repo URL (SSRF guard) before building a provider.
+      let repoUrl: URL;
+      try {
+        repoUrl = await validateGitRepoUrl(config.repoUrl);
+      } catch (e) {
+        throw new InvalidRequestError(
+          e instanceof Error ? e.message : "Invalid repository URL",
+        );
+      }
+
+      const provider = createGitHubProvider({
+        repoUrl,
+        token: decryptAuth(config.auth),
+      });
+
+      return protectPrompt({
+        prisma: ctx.prisma,
+        gitProvider: provider,
+        orgId: project.orgId,
+        projectId: input.projectId,
+        projectKey: project.projectKey ?? project.id,
+        defaultBranch: config.defaultBranch,
+        promptName: input.entityName,
+        createdBy: ctx.session.user.id,
+      });
+    }),
+});
+
 export const sourceControlRouter = createTRPCRouter({
   config: configRouter,
+  entity: entityRouter,
 });
