@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { TRPCError } from "@trpc/server";
 import {
   createTRPCRouter,
   protectedOrganizationProcedure,
 } from "@/src/server/api/trpc";
 import { throwIfNoOrganizationAccess } from "@/src/features/rbac/utils/checkOrganizationAccess";
 import { auditLog } from "@/src/features/audit-logs/auditLog";
+import { InvalidRequestError } from "@langfuse/shared";
+import { env } from "@langfuse/shared/src/env";
 import {
   validateGitRepoUrl,
   encryptAuth,
@@ -44,15 +45,15 @@ const configRouter = createTRPCRouter({
         scope: "sourceControl:CUD",
       });
 
-      // Validate URL scheme and host (SSRF guard). Converts plain errors to
-      // BAD_REQUEST so the message is preserved rather than masked as 500.
+      // Validate URL scheme and host (SSRF guard). validateGitRepoUrl throws a
+      // plain Error; wrap as InvalidRequestError so the withErrorHandling
+      // middleware surfaces it as a 400 with the original message.
       try {
         await validateGitRepoUrl(input.repoUrl);
       } catch (e) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: e instanceof Error ? e.message : "Invalid repository URL",
-        });
+        throw new InvalidRequestError(
+          e instanceof Error ? e.message : "Invalid repository URL",
+        );
       }
 
       const data = {
@@ -60,11 +61,8 @@ const configRouter = createTRPCRouter({
         repoUrl: input.repoUrl,
         defaultBranch: input.defaultBranch,
         auth: encryptAuth(input.pat),
-        instanceName: process.env.LANGFUSE_SC_INSTANCE ?? "default",
-        instanceMode:
-          (process.env.LANGFUSE_SC_INSTANCE_MODE as
-            | "READ_WRITE"
-            | "READ_ONLY") ?? "READ_WRITE",
+        instanceName: env.LANGFUSE_SC_INSTANCE ?? "default",
+        instanceMode: env.LANGFUSE_SC_INSTANCE_MODE,
       };
 
       const config = await ctx.prisma.sourceControlConfig.upsert({
@@ -97,6 +95,8 @@ const configRouter = createTRPCRouter({
       await ctx.prisma.sourceControlConfig.deleteMany({
         where: { orgId: input.orgId },
       });
+      // Use orgId as resourceId because the config row was deleted above and
+      // config.id is no longer available (unlike upsert which can use config.id).
       await auditLog(
         {
           session: ctx.session,

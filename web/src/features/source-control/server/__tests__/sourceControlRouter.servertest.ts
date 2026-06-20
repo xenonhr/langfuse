@@ -63,7 +63,8 @@ describe("sourceControl.config", () => {
   it("upserts config, masks auth on read, validates url", async () => {
     const { org, caller } = await prepare();
 
-    // upsert a valid config
+    // NOTE: validateGitRepoUrl makes a real DNS lookup for https:// URLs, so
+    // this upsert call requires network access. It would fail in air-gapped CI.
     await caller.sourceControl.config.upsert({
       orgId: org.id,
       provider: "GITHUB",
