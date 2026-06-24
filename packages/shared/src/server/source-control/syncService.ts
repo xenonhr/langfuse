@@ -46,6 +46,15 @@ export async function syncPromptsFromHead(args: {
   const { prisma, redis, gitProvider, projectId, projectKey, branch } = args;
 
   const headSha = await gitProvider.getHeadSha(branch);
+
+  // Idempotency guard: skip materialization when the repo HEAD hasn't moved.
+  const config = await prisma.sourceControlConfig.findFirst({
+    where: { organization: { projects: { some: { id: projectId } } } },
+  });
+  if (config?.lastSyncedSha && config.lastSyncedSha === headSha) {
+    return { syncedSha: headSha, materialized: [] };
+  }
+
   const files = await gitProvider.readPromptFiles(headSha, projectKey);
   const byStem = groupByEntity(files, projectKey);
 
@@ -129,6 +138,8 @@ export async function syncPromptsFromHead(args: {
   // so the worker can call it — preserves the worker→shared dependency direction.
   await new PromptService(prisma, redis).invalidateCache({ projectId });
 
+  // Phase 1: one repo per org, so all projects share the same HEAD / lastSyncedSha.
+  // Phase 2's per-repo model will revisit this updateMany scope.
   await prisma.sourceControlConfig.updateMany({
     where: { organization: { projects: { some: { id: projectId } } } },
     data: { lastSyncedSha: headSha },

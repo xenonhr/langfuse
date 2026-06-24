@@ -12,6 +12,17 @@ describe("syncPromptsFromHead", () => {
     const project = await prisma.project.create({
       data: { name: "s-proj", orgId: org.id, projectKey: "s-proj" },
     });
+    await prisma.sourceControlConfig.create({
+      data: {
+        orgId: org.id,
+        provider: "GITHUB",
+        repoUrl: "https://github.com/acme/repo.git",
+        defaultBranch: "main",
+        auth: "enc:dummy",
+        instanceName: "test",
+        instanceMode: "READ_WRITE",
+      },
+    });
 
     const scId = uuidv4();
     const { files } = serializePrompt({
@@ -70,6 +81,28 @@ describe("syncPromptsFromHead", () => {
     });
     expect(pe?.entityName).toBe("synced");
     expect(pe?.status).toBe("PROTECTED");
+
+    // After the first sync, lastSyncedSha must be persisted on the config.
+    const cfg = await prisma.sourceControlConfig.findUnique({
+      where: { orgId: org.id },
+    });
+    expect(cfg?.lastSyncedSha).toBe("head-sha");
+
+    // Second sync with the same HEAD SHA must be a no-op (idempotency guard).
+    const res2 = await syncPromptsFromHead({
+      prisma,
+      redis,
+      gitProvider: git,
+      projectId: project.id,
+      projectKey: "s-proj",
+      branch: "main",
+    });
+    expect(res2.materialized).toEqual([]);
+    expect(
+      await prisma.prompt.count({
+        where: { projectId: project.id, name: "synced" },
+      }),
+    ).toBe(1);
 
     await prisma.organization.delete({ where: { id: org.id } });
   });
