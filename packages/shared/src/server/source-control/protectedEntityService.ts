@@ -14,6 +14,11 @@ export class SourceControlProtectedError extends BaseError {
   }
 }
 
+// NOTE (Phase 1): this guard blocks direct edits to any source-controlled
+// entity regardless of instance mode. READ_ONLY-instance enforcement (refusing
+// the protect/publish path on a non-authoring instance, spec §3) lands with
+// manifests in Phase 3; `instanceMode` is stored on SourceControlConfig now but
+// not yet read here.
 export async function assertEntityEditable(args: {
   prisma: PrismaClient;
   projectId: string;

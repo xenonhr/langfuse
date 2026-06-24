@@ -34,6 +34,16 @@ function groupByEntity(files: GitFile[], projectKey: string) {
  * 2; here we append the next local version. The repo/manifest is the sole
  * writer of protected labels (spec §9.3), so labels carried by the synced
  * version are stripped from any prior local versions that still hold them.
+ *
+ * KNOWN LIMITATION (Phase 1) — sync amplification: the only idempotency guard
+ * is the org-level `lastSyncedSha`. When HEAD moves for ANY reason (even an
+ * unrelated commit), this re-reads ALL `<projectKey>/prompts/**` files and
+ * appends a NEW local version for EVERY prompt — there is no per-entity content
+ * comparison. With N protected prompts, one merged PR yields N new versions per
+ * sync. The worker consumer ships DEFAULT-OFF
+ * (`QUEUE_CONSUMER_SOURCE_CONTROL_SYNC_QUEUE_IS_ENABLED=false`) precisely
+ * because of this; do NOT enable it before Phase 2 adds release-version
+ * identity + per-entity content hashing to make materialization idempotent.
  */
 export async function syncPromptsFromHead(args: {
   prisma: PrismaClient;
