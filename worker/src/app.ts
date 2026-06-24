@@ -18,6 +18,7 @@ import { batchExportQueueProcessor } from "./queues/batchExportQueue";
 import { onShutdown } from "./utils/shutdown";
 import helmet from "helmet";
 import { cloudUsageMeteringQueueProcessor } from "./queues/cloudUsageMeteringQueue";
+import { sourceControlSyncProcessor } from "./queues/sourceControlSyncQueue";
 import { cloudSpendAlertQueueProcessor } from "./queues/cloudSpendAlertQueue";
 import { cloudFreeTierUsageThresholdQueueProcessor } from "./queues/cloudFreeTierUsageThresholdQueue";
 import { monitorQueueProcessor } from "./queues/monitorQueue";
@@ -44,6 +45,7 @@ import {
   SecondaryEvalExecutionQueue,
   LLMAsJudgeExecutionQueue,
   CodeEvalExecutionQueue,
+  SourceControlSyncQueue,
 } from "@langfuse/shared/src/server";
 import { monitorProcessorTtl } from "@langfuse/shared/monitors/server";
 import { env, v4WritesToEventsTable } from "./env";
@@ -406,6 +408,19 @@ if (
         max: 1,
         duration: 30_000,
       },
+    },
+  );
+}
+
+if (env.QUEUE_CONSUMER_SOURCE_CONTROL_SYNC_QUEUE_IS_ENABLED === "true") {
+  // Instantiate the queue to schedule the recurring poll job.
+  SourceControlSyncQueue.getInstance();
+
+  WorkerManager.register(
+    QueueName.SourceControlSync,
+    sourceControlSyncProcessor,
+    {
+      concurrency: 1,
     },
   );
 }

@@ -377,6 +377,7 @@ export enum QueueName {
   EventPropagationQueue = "event-propagation-queue",
   NotificationQueue = "notification-queue",
   MonitorQueue = "monitor-queue",
+  SourceControlSync = "source-control-sync",
 }
 
 export enum QueueJobs {
@@ -414,6 +415,7 @@ export enum QueueJobs {
   EventPropagationJob = "event-propagation-job",
   NotificationJob = "notification-job",
   MonitorJob = "monitor-job",
+  SourceControlSyncJob = "source-control-sync-job",
 }
 
 export type TQueueJobTypes = {
@@ -600,5 +602,11 @@ export type TQueueJobTypes = {
     id: string;
     payload: MonitorQueueEvent;
     name: QueueJobs.MonitorJob;
+  };
+  [QueueName.SourceControlSync]: {
+    timestamp: Date;
+    id: string;
+    payload: { orgId: string };
+    name: QueueJobs.SourceControlSyncJob;
   };
 };

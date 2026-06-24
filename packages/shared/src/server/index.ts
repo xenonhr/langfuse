@@ -160,3 +160,5 @@ export * from "./source-control/serialization/promptAdapter";
 export * from "./source-control/config";
 export * from "./source-control/protectedEntityService";
 export * from "./source-control/protectService";
+export * from "./source-control/syncService";
+export * from "./redis/sourceControlSyncQueue";
