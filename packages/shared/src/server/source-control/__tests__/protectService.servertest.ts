@@ -3,12 +3,21 @@ import { prisma } from "../../../db";
 import { protectPrompt } from "../protectService";
 import type { GitProvider } from "../types";
 
-function fakeGit(): GitProvider & { commits: any[] } {
+function fakeGit(): GitProvider & { commits: any[]; inits: any[] } {
   const commits: any[] = [];
+  const inits: any[] = [];
   return {
     commits,
+    inits,
     async getHeadSha() {
       return "base-sha";
+    },
+    async getHeadShaOrNull() {
+      return "base-sha";
+    },
+    async initializeRepo(branch: string, files: any[], message: string) {
+      inits.push({ branch, files, message });
+      return "init-sha";
     },
     async readPromptFiles() {
       return [];
@@ -24,7 +33,43 @@ function fakeGit(): GitProvider & { commits: any[] } {
     async getPullRequestMerged() {
       return false;
     },
-  } as GitProvider & { commits: any[] };
+  } as GitProvider & { commits: any[]; inits: any[] };
+}
+
+// A fake that simulates a brand-new EMPTY repo: the default branch ref does not
+// exist yet, so getHeadShaOrNull resolves to null and initializeRepo creates
+// the root commit (recording the call) before any feature branch/commit.
+function fakeEmptyRepoGit(): GitProvider & { commits: any[]; inits: any[] } {
+  const commits: any[] = [];
+  const inits: any[] = [];
+  return {
+    commits,
+    inits,
+    async getHeadSha() {
+      return "base-sha";
+    },
+    async getHeadShaOrNull() {
+      return null;
+    },
+    async initializeRepo(branch: string, files: any[], message: string) {
+      inits.push({ branch, files, message });
+      return "init-sha";
+    },
+    async readPromptFiles() {
+      return [];
+    },
+    async createBranch() {},
+    async commitFiles(branch: string, files: any[], message: string) {
+      commits.push({ branch, files, message });
+      return "commit-sha";
+    },
+    async openPullRequest(head: string) {
+      return { url: `https://example.com/pr/${head}`, number: 1 };
+    },
+    async getPullRequestMerged() {
+      return false;
+    },
+  } as GitProvider & { commits: any[]; inits: any[] };
 }
 
 describe("protectPrompt", () => {
@@ -117,6 +162,83 @@ describe("protectPrompt", () => {
     expect(peAfter.repoPath).toBe(`p-proj/prompts/sum-${stableUuid8}.yaml`);
     // re-protect into a non-fresh repo does NOT re-bootstrap
     expect(paths2).not.toContain(".gitattributes");
+
+    await prisma.organization.delete({ where: { id: org.id } });
+  });
+
+  it("onboards an EMPTY repo: initializes the default branch with bootstrap, feature commit has prompt files only", async () => {
+    const org = await prisma.organization.create({ data: { name: "e-org" } });
+    const project = await prisma.project.create({
+      data: { name: "e-proj", orgId: org.id, projectKey: "e-proj" },
+    });
+    await prisma.prompt.create({
+      data: {
+        projectId: project.id,
+        name: "greet",
+        version: 1,
+        type: "text",
+        prompt: "hello {{x}}",
+        labels: ["production", "latest"],
+        tags: [],
+        createdBy: "u1",
+        config: {},
+      },
+    });
+
+    const git = fakeEmptyRepoGit();
+    const res = await protectPrompt({
+      prisma,
+      gitProvider: git,
+      orgId: org.id,
+      projectId: project.id,
+      projectKey: "e-proj",
+      defaultBranch: "main",
+      promptName: "greet",
+      createdBy: "u1",
+    });
+
+    expect(res.prUrl).toContain("/pr/");
+
+    // initializeRepo was called once, on the default branch, with EXACTLY the
+    // 3 bootstrap files (root commit on main).
+    expect(git.inits).toHaveLength(1);
+    expect(git.inits[0].branch).toBe("main");
+    const initPaths: string[] = git.inits[0].files.map((f: any) => f.path);
+    expect(initPaths.sort()).toEqual(
+      [".gitattributes", ".langfuse/source-control.yaml", "README.md"].sort(),
+    );
+    const initGitattributes = git.inits[0].files.find(
+      (f: any) => f.path === ".gitattributes",
+    ).content;
+    expect(initGitattributes).toContain("linguist-generated");
+
+    // The feature commit contains ONLY the prompt files — bootstrap was already
+    // placed on main by initializeRepo, so it must NOT be repeated here.
+    const featurePaths: string[] = git.commits[0].files.map((f: any) => f.path);
+    expect(
+      featurePaths.some((p) =>
+        /^e-proj\/prompts\/greet-[0-9a-f]{8}\.yaml$/.test(p),
+      ),
+    ).toBe(true);
+    expect(
+      featurePaths.some((p) =>
+        /^e-proj\/prompts\/greet-[0-9a-f]{8}\.prompt\.txt$/.test(p),
+      ),
+    ).toBe(true);
+    expect(featurePaths).not.toContain(".gitattributes");
+    expect(featurePaths).not.toContain("README.md");
+    expect(featurePaths).not.toContain(".langfuse/source-control.yaml");
+
+    const pe = await prisma.protectedEntity.findFirst({
+      where: { projectId: project.id, entityName: "greet" },
+    });
+    expect(pe?.status).toBe("PROTECTING");
+    expect(pe?.sourceControlId).toBeTruthy();
+
+    const change = await prisma.sourceControlChange.findFirst({
+      where: { id: res.changeId },
+    });
+    expect(change?.status).toBe("OPEN");
 
     await prisma.organization.delete({ where: { id: org.id } });
   });

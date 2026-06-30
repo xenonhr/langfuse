@@ -126,20 +126,40 @@ export async function protectPrompt(args: {
   });
   const isFirstProtect = existingProtectedCount === 0;
 
-  // 4. Branch + commit + PR.
-  const baseSha = await gitProvider.getHeadSha(defaultBranch);
+  // 4. Resolve the base commit. Three onboarding cases (chosen design):
+  //    (a) Empty repo — the default branch has no ref yet (getHeadShaOrNull is
+  //        null). Create an initial ROOT COMMIT on the default branch carrying
+  //        ONLY the bootstrap scaffolding, then branch off it. Bootstrap is now
+  //        on the default branch, so the feature commit must NOT repeat it.
+  //    (b) Non-empty repo, first protect for the org — include bootstrap in the
+  //        FEATURE commit alongside the prompt files (current Task-7 behavior).
+  //    (c) Non-empty repo, subsequent protect — feature commit has prompt files
+  //        only.
+  let baseSha = await gitProvider.getHeadShaOrNull(defaultBranch);
+  let bootstrapHandledOnInit = false;
+  if (baseSha === null) {
+    baseSha = await gitProvider.initializeRepo(
+      defaultBranch,
+      bootstrapFiles(projectKey),
+      "Initialize Langfuse source control",
+    );
+    bootstrapHandledOnInit = true;
+  }
+
   const branchName = `langfuse/protect-prompt-${sanitizeForRef(
     promptName,
   )}-${uuid8(sourceControlId)}`;
   await gitProvider.createBranch(branchName, baseSha);
 
-  const files: GitFile[] = [
-    ...(isFirstProtect ? bootstrapFiles(projectKey) : []),
+  const featureFiles: GitFile[] = [
+    ...(isFirstProtect && !bootstrapHandledOnInit
+      ? bootstrapFiles(projectKey)
+      : []),
     ...promptFiles,
   ];
   await gitProvider.commitFiles(
     branchName,
-    files,
+    featureFiles,
     `Protect prompt "${promptName}"`,
     baseSha,
   );

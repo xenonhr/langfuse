@@ -48,7 +48,10 @@ export function createGitHubProvider(opts: {
     "X-GitHub-Api-Version": "2022-11-28",
   };
 
-  async function gh<T>(path: string, init?: RequestInit): Promise<T> {
+  // Tolerant fetch: returns the raw Response without throwing on non-ok, so
+  // callers can branch on specific statuses (e.g. 404/409 for a missing ref on
+  // an empty repo). All requests share the same SSRF settings + auth headers.
+  async function ghRaw(path: string, init?: RequestInit): Promise<Response> {
     const { response } = await fetchWithSecureRedirects(
       `${api}${path}`,
       {
@@ -72,6 +75,11 @@ export function createGitHubProvider(opts: {
         },
       },
     );
+    return response;
+  }
+
+  async function gh<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await ghRaw(path, init);
     if (!response.ok) {
       // NB: never include the response body in errors that get persisted —
       // GitHub error bodies can echo request data. Keep it status-only.
@@ -85,6 +93,24 @@ export function createGitHubProvider(opts: {
       const ref = await gh<{ object: { sha: string } }>(
         `/git/refs/heads/${encodeURIComponent(branch)}`,
       );
+      return ref.object.sha;
+    },
+
+    async getHeadShaOrNull(branch) {
+      const response = await ghRaw(
+        `/git/refs/heads/${encodeURIComponent(branch)}`,
+      );
+      // 404: the ref does not exist. 409: "Git Repository is empty" — a
+      // brand-new repo with no commits/default-branch ref yet. Both mean there
+      // is no head to branch off of; the caller should initialize the repo.
+      if (response.status === 404 || response.status === 409) return null;
+      if (!response.ok) {
+        // Status-only error, matching gh(): never echo response bodies.
+        throw new Error(
+          `GitHub API /git/refs/heads/${branch} failed: ${response.status}`,
+        );
+      }
+      const ref = (await response.json()) as { object: { sha: string } };
       return ref.object.sha;
     },
 
@@ -149,6 +175,44 @@ export function createGitHubProvider(opts: {
       await gh(`/git/refs/heads/${encodeURIComponent(branch)}`, {
         method: "PATCH",
         body: JSON.stringify({ sha: commit.sha, force: false }),
+      });
+      return commit.sha;
+    },
+
+    async initializeRepo(branch, files, message) {
+      // Git Data API root commit for an empty repo: blobs → tree (NO base_tree,
+      // so it is a fresh root tree) → commit (parents: [] makes it a root
+      // commit) → POST /git/refs to CREATE the ref (it does not exist yet, so
+      // POST, not PATCH).
+      const blobs = await Promise.all(
+        files.map((f) =>
+          gh<{ sha: string }>(`/git/blobs`, {
+            method: "POST",
+            body: JSON.stringify({ content: f.content, encoding: "utf-8" }),
+          }).then((b) => ({ path: f.path, sha: b.sha })),
+        ),
+      );
+      const tree = await gh<{ sha: string }>(`/git/trees`, {
+        method: "POST",
+        body: JSON.stringify({
+          tree: blobs.map((b) => ({
+            path: b.path,
+            mode: "100644",
+            type: "blob",
+            sha: b.sha,
+          })),
+        }),
+      });
+      const commit = await gh<{ sha: string }>(`/git/commits`, {
+        method: "POST",
+        body: JSON.stringify({ message, tree: tree.sha, parents: [] }),
+      });
+      await gh(`/git/refs`, {
+        method: "POST",
+        body: JSON.stringify({
+          ref: `refs/heads/${branch}`,
+          sha: commit.sha,
+        }),
       });
       return commit.sha;
     },

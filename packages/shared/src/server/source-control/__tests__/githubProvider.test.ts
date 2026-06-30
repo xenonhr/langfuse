@@ -46,6 +46,93 @@ describe("github provider", () => {
     });
   });
 
+  describe("getHeadShaOrNull", () => {
+    it("returns the sha on 200", async () => {
+      fetchMock.mockResolvedValueOnce(json({ object: { sha: "abc123" } }));
+      const sha = await provider.getHeadShaOrNull("main");
+      expect(sha).toBe("abc123");
+      const [url] = fetchMock.mock.calls[0];
+      expect(url).toContain("/repos/acme/repo/git/refs/heads/main");
+    });
+
+    it("returns null on 404 (no ref)", async () => {
+      fetchMock.mockResolvedValueOnce(json({ message: "Not Found" }, 404));
+      const sha = await provider.getHeadShaOrNull("main");
+      expect(sha).toBeNull();
+    });
+
+    it("returns null on 409 (empty repo)", async () => {
+      fetchMock.mockResolvedValueOnce(
+        json({ message: "Git Repository is empty." }, 409),
+      );
+      const sha = await provider.getHeadShaOrNull("main");
+      expect(sha).toBeNull();
+    });
+
+    it("throws status-only on other non-ok statuses", async () => {
+      fetchMock.mockResolvedValueOnce(json({ message: "boom" }, 500));
+      await expect(provider.getHeadShaOrNull("main")).rejects.toThrow(/500/);
+    });
+  });
+
+  describe("initializeRepo", () => {
+    it("creates blob→tree(no base_tree)→commit(parents: [])→POST ref and returns the commit sha", async () => {
+      // Step 1: POST /git/blobs (one file)
+      fetchMock.mockResolvedValueOnce(json({ sha: "blob-sha-1" }));
+      // Step 2: POST /git/trees (no base_tree)
+      fetchMock.mockResolvedValueOnce(json({ sha: "tree-sha-1" }));
+      // Step 3: POST /git/commits (parents: [])
+      fetchMock.mockResolvedValueOnce(json({ sha: "root-commit-1" }));
+      // Step 4: POST /git/refs (create the ref)
+      fetchMock.mockResolvedValueOnce(json({ ref: "refs/heads/main" }));
+
+      const commitSha = await provider.initializeRepo(
+        "main",
+        [{ path: "README.md", content: "hi" }],
+        "Initialize Langfuse source control",
+      );
+
+      expect(commitSha).toBe("root-commit-1");
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+
+      // Step 1: blob creation
+      const [blobUrl, blobInit] = fetchMock.mock.calls[0];
+      expect(blobUrl).toContain("/git/blobs");
+      expect((blobInit as RequestInit).method).toBe("POST");
+      expect(
+        JSON.parse((blobInit as RequestInit).body as string),
+      ).toMatchObject({ content: "hi", encoding: "utf-8" });
+
+      // Step 2: tree creation has NO base_tree (root tree)
+      const [treeUrl, treeInit] = fetchMock.mock.calls[1];
+      expect(treeUrl).toContain("/git/trees");
+      expect((treeInit as RequestInit).method).toBe("POST");
+      const treeBody = JSON.parse((treeInit as RequestInit).body as string);
+      expect(treeBody.base_tree).toBeUndefined();
+      expect(treeBody.tree).toEqual([
+        { path: "README.md", mode: "100644", type: "blob", sha: "blob-sha-1" },
+      ]);
+
+      // Step 3: commit has empty parents (root commit)
+      const [commitUrl, commitInit] = fetchMock.mock.calls[2];
+      expect(commitUrl).toContain("/git/commits");
+      expect((commitInit as RequestInit).method).toBe("POST");
+      const commitBody = JSON.parse((commitInit as RequestInit).body as string);
+      expect(commitBody.tree).toBe("tree-sha-1");
+      expect(commitBody.parents).toEqual([]);
+      expect(commitBody.message).toBe("Initialize Langfuse source control");
+
+      // Step 4: POST (not PATCH) /git/refs to CREATE the ref
+      const [refUrl, refInit] = fetchMock.mock.calls[3];
+      expect(refUrl).toContain("/git/refs");
+      expect((refInit as RequestInit).method).toBe("POST");
+      expect(JSON.parse((refInit as RequestInit).body as string)).toEqual({
+        ref: "refs/heads/main",
+        sha: "root-commit-1",
+      });
+    });
+  });
+
   it("opens a pull request", async () => {
     fetchMock.mockResolvedValueOnce(
       json({ html_url: "https://github.com/acme/repo/pull/7", number: 7 }),

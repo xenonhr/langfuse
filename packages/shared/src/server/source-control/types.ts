@@ -25,6 +25,22 @@ export type GitFile = { path: string; content: string };
 export interface GitProvider {
   /** Resolve a branch to its current HEAD commit SHA. */
   getHeadSha(branch: string): Promise<string>;
+  /**
+   * Resolve a branch to its current HEAD commit SHA, or `null` if the ref does
+   * not exist yet (e.g. a brand-new empty repo with no default-branch ref).
+   * Used to detect the empty-repo onboarding case.
+   */
+  getHeadShaOrNull(branch: string): Promise<string | null>;
+  /**
+   * Initialize an empty repo: create the initial root commit (no parents) on
+   * `branch` containing `files` and create the branch ref. Returns the SHA of
+   * the new root commit.
+   */
+  initializeRepo(
+    branch: string,
+    files: GitFile[],
+    message: string,
+  ): Promise<string>;
   /** Read all files matching `<projectKey>/prompts/**` at the given ref. */
   readPromptFiles(ref: string, projectKey: string): Promise<GitFile[]>;
   /** Create a new branch pointing at `fromSha`. */

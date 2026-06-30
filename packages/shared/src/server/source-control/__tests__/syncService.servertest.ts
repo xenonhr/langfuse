@@ -41,6 +41,12 @@ describe("syncPromptsFromHead", () => {
       async getHeadSha() {
         return "head-sha";
       },
+      async getHeadShaOrNull() {
+        return "head-sha";
+      },
+      async initializeRepo() {
+        return "init-sha";
+      },
       async readPromptFiles() {
         return files;
       },
