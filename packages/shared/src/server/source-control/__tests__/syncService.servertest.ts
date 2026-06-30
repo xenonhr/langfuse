@@ -44,7 +44,7 @@ describe("syncPromptsFromHead", () => {
       async getHeadShaOrNull() {
         return "head-sha";
       },
-      async initializeRepo() {
+      async initializeRepo(_branch: string, _files: any[], _message: string) {
         return "init-sha";
       },
       async readPromptFiles() {

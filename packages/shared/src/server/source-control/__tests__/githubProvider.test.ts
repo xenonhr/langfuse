@@ -76,59 +76,55 @@ describe("github provider", () => {
   });
 
   describe("initializeRepo", () => {
-    it("creates blob→tree(no base_tree)→commit(parents: [])→POST ref and returns the commit sha", async () => {
-      // Step 1: POST /git/blobs (one file)
-      fetchMock.mockResolvedValueOnce(json({ sha: "blob-sha-1" }));
-      // Step 2: POST /git/trees (no base_tree)
-      fetchMock.mockResolvedValueOnce(json({ sha: "tree-sha-1" }));
-      // Step 3: POST /git/commits (parents: [])
-      fetchMock.mockResolvedValueOnce(json({ sha: "root-commit-1" }));
-      // Step 4: POST /git/refs (create the ref)
-      fetchMock.mockResolvedValueOnce(json({ ref: "refs/heads/main" }));
+    it("PUTs each file via the Contents API (first PUT auto-inits the branch) and returns the last commit sha", async () => {
+      // Empty repos 409 on the Git Data API, so init uses PUT /contents/{path}.
+      // One PUT per file; each returns { content, commit: { sha } }.
+      // File 1 PUT — initializes the repo + branch.
+      fetchMock.mockResolvedValueOnce(
+        json({ content: {}, commit: { sha: "commit-sha-1" } }),
+      );
+      // File 2 PUT — created on the now-existing branch.
+      fetchMock.mockResolvedValueOnce(
+        json({ content: {}, commit: { sha: "commit-sha-2" } }),
+      );
 
       const commitSha = await provider.initializeRepo(
         "main",
-        [{ path: "README.md", content: "hi" }],
+        [
+          { path: "README.md", content: "hi" },
+          {
+            path: ".langfuse/source-control.yaml",
+            content: "schemaVersion: 1",
+          },
+        ],
         "Initialize Langfuse source control",
       );
 
-      expect(commitSha).toBe("root-commit-1");
-      expect(fetchMock).toHaveBeenCalledTimes(4);
+      // Returns the HEAD commit sha (the last PUT's commit.sha).
+      expect(commitSha).toBe("commit-sha-2");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
 
-      // Step 1: blob creation
-      const [blobUrl, blobInit] = fetchMock.mock.calls[0];
-      expect(blobUrl).toContain("/git/blobs");
-      expect((blobInit as RequestInit).method).toBe("POST");
-      expect(
-        JSON.parse((blobInit as RequestInit).body as string),
-      ).toMatchObject({ content: "hi", encoding: "utf-8" });
+      // PUT 1: /contents/README.md with base64 content + branch
+      const [url1, init1] = fetchMock.mock.calls[0];
+      expect(url1).toContain("/repos/acme/repo/contents/README.md");
+      expect((init1 as RequestInit).method).toBe("PUT");
+      const body1 = JSON.parse((init1 as RequestInit).body as string);
+      expect(body1).toMatchObject({
+        message: "Initialize Langfuse source control",
+        content: Buffer.from("hi", "utf8").toString("base64"),
+        branch: "main",
+      });
 
-      // Step 2: tree creation has NO base_tree (root tree)
-      const [treeUrl, treeInit] = fetchMock.mock.calls[1];
-      expect(treeUrl).toContain("/git/trees");
-      expect((treeInit as RequestInit).method).toBe("POST");
-      const treeBody = JSON.parse((treeInit as RequestInit).body as string);
-      expect(treeBody.base_tree).toBeUndefined();
-      expect(treeBody.tree).toEqual([
-        { path: "README.md", mode: "100644", type: "blob", sha: "blob-sha-1" },
-      ]);
-
-      // Step 3: commit has empty parents (root commit)
-      const [commitUrl, commitInit] = fetchMock.mock.calls[2];
-      expect(commitUrl).toContain("/git/commits");
-      expect((commitInit as RequestInit).method).toBe("POST");
-      const commitBody = JSON.parse((commitInit as RequestInit).body as string);
-      expect(commitBody.tree).toBe("tree-sha-1");
-      expect(commitBody.parents).toEqual([]);
-      expect(commitBody.message).toBe("Initialize Langfuse source control");
-
-      // Step 4: POST (not PATCH) /git/refs to CREATE the ref
-      const [refUrl, refInit] = fetchMock.mock.calls[3];
-      expect(refUrl).toContain("/git/refs");
-      expect((refInit as RequestInit).method).toBe("POST");
-      expect(JSON.parse((refInit as RequestInit).body as string)).toEqual({
-        ref: "refs/heads/main",
-        sha: "root-commit-1",
+      // PUT 2: /contents/.langfuse/source-control.yaml — path encoded per segment
+      const [url2, init2] = fetchMock.mock.calls[1];
+      expect(url2).toContain(
+        "/repos/acme/repo/contents/.langfuse/source-control.yaml",
+      );
+      expect((init2 as RequestInit).method).toBe("PUT");
+      const body2 = JSON.parse((init2 as RequestInit).body as string);
+      expect(body2).toMatchObject({
+        content: Buffer.from("schemaVersion: 1", "utf8").toString("base64"),
+        branch: "main",
       });
     });
   });

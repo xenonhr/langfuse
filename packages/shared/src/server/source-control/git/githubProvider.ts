@@ -107,7 +107,7 @@ export function createGitHubProvider(opts: {
       if (!response.ok) {
         // Status-only error, matching gh(): never echo response bodies.
         throw new Error(
-          `GitHub API /git/refs/heads/${branch} failed: ${response.status}`,
+          `GitHub API /git/refs/heads/${encodeURIComponent(branch)} failed: ${response.status}`,
         );
       }
       const ref = (await response.json()) as { object: { sha: string } };
@@ -180,41 +180,30 @@ export function createGitHubProvider(opts: {
     },
 
     async initializeRepo(branch, files, message) {
-      // Git Data API root commit for an empty repo: blobs → tree (NO base_tree,
-      // so it is a fresh root tree) → commit (parents: [] makes it a root
-      // commit) → POST /git/refs to CREATE the ref (it does not exist yet, so
-      // POST, not PATCH).
-      const blobs = await Promise.all(
-        files.map((f) =>
-          gh<{ sha: string }>(`/git/blobs`, {
-            method: "POST",
-            body: JSON.stringify({ content: f.content, encoding: "utf-8" }),
-          }).then((b) => ({ path: f.path, sha: b.sha })),
-        ),
-      );
-      const tree = await gh<{ sha: string }>(`/git/trees`, {
-        method: "POST",
-        body: JSON.stringify({
-          tree: blobs.map((b) => ({
-            path: b.path,
-            mode: "100644",
-            type: "blob",
-            sha: b.sha,
-          })),
-        }),
-      });
-      const commit = await gh<{ sha: string }>(`/git/commits`, {
-        method: "POST",
-        body: JSON.stringify({ message, tree: tree.sha, parents: [] }),
-      });
-      await gh(`/git/refs`, {
-        method: "POST",
-        body: JSON.stringify({
-          ref: `refs/heads/${branch}`,
-          sha: commit.sha,
-        }),
-      });
-      return commit.sha;
+      // Empty repos have zero commits, and the Git Data API (blobs/trees/
+      // commits/refs) returns 409 "Git Repository is empty" for ALL writes
+      // until at least one commit exists. The Contents API
+      // (PUT /contents/{path}) is GitHub's documented way to create the FIRST
+      // commit: the first PUT auto-initializes the default branch, and each PUT
+      // creates one file as its own commit. Sequential (NOT parallel) so the
+      // branch exists before the remaining files are written.
+      let lastCommitSha = "";
+      for (const f of files) {
+        const encodedPath = f.path.split("/").map(encodeURIComponent).join("/");
+        const res = await gh<{ commit: { sha: string } }>(
+          `/contents/${encodedPath}`,
+          {
+            method: "PUT",
+            body: JSON.stringify({
+              message,
+              content: Buffer.from(f.content, "utf8").toString("base64"),
+              branch,
+            }),
+          },
+        );
+        lastCommitSha = res.commit.sha;
+      }
+      return lastCommitSha;
     },
 
     async openPullRequest(head, base, title) {
