@@ -14,6 +14,13 @@
  *  - `updatePrompt` / `deletePrompt` are NOT reachable through the tRPC prompt
  *    router (only the public REST handlers call them), so they are invoked
  *    directly and asserted to throw `SourceControlProtectedError`.
+ *
+ * A second test covers the remaining inlined tRPC prompt-router mutations that
+ * had bypassed the guard before this fix — `delete` (by promptName), the bulk
+ * `delete` (by pathPrefix), `deleteVersion`, `setLabels`, `updateTags`, and
+ * `duplicatePrompt` (into a protected target name) — proving each rejects a
+ * protected prompt with a FORBIDDEN TRPCError while succeeding on an
+ * unprotected one.
  */
 import { appRouter } from "@/src/server/api/root";
 import { createInnerTRPCContext } from "@/src/server/api/trpc";
@@ -82,17 +89,39 @@ const prepare = async () => {
 };
 
 /** Seed an initial v1 of a prompt so update/delete have a target. */
-const seedPromptVersion = async (projectId: string, name: string) => {
+const seedPromptVersion = async (
+  projectId: string,
+  name: string,
+  version = 1,
+  labels: string[] = ["production", "latest"],
+) => {
   return prisma.prompt.create({
     data: {
       id: uuidv4(),
       projectId,
       name,
-      version: 1,
+      version,
       type: "text",
-      prompt: { text: `${name} v1` },
-      labels: ["production", "latest"],
+      // A "text" prompt's content column must be a non-empty string per
+      // PromptContentSchema; duplication re-parses it, so it can't be an object.
+      prompt: `${name} v${version}`,
+      labels,
       createdBy: "API",
+    },
+  });
+};
+
+/** Mark a prompt name as source-controlled via a ProtectedEntity row. */
+const protectPromptName = async (projectId: string, name: string) => {
+  return prisma.protectedEntity.create({
+    data: {
+      sourceControlId: uuidv4(),
+      projectId,
+      projectKey: projectId,
+      entityType: "PROMPT",
+      entityName: name,
+      status: "PROTECTED",
+      repoPath: `prompts/${name}.json`,
     },
   });
 };
@@ -208,5 +237,192 @@ describe("source control protected-write guard (wired into prompt mutations)", (
       where: { id: freeV1.id },
     });
     expect(remainingFreeV1).toBeNull();
+  });
+
+  it("rejects the inlined tRPC mutations (delete, deleteVersion, setLabels, updateTags, duplicate) on a protected prompt but allows them on an unprotected one", async () => {
+    const { project, caller } = await prepare();
+
+    const FORBIDDEN = { code: "FORBIDDEN" } as const;
+
+    // ---- delete by promptName ----
+    {
+      const protectedName = `del-locked-${uuidv4()}`;
+      const freeName = `del-free-${uuidv4()}`;
+      const lockedV1 = await seedPromptVersion(project.id, protectedName);
+      await seedPromptVersion(project.id, freeName);
+      await protectPromptName(project.id, protectedName);
+
+      // Protected: rejected with FORBIDDEN, prompt still present.
+      await expect(
+        caller.prompts.delete({
+          projectId: project.id,
+          promptName: protectedName,
+        }),
+      ).rejects.toMatchObject(FORBIDDEN);
+      expect(
+        await prisma.prompt.findUnique({ where: { id: lockedV1.id } }),
+      ).not.toBeNull();
+
+      // Unprotected: succeeds.
+      await caller.prompts.delete({
+        projectId: project.id,
+        promptName: freeName,
+      });
+      expect(
+        await prisma.prompt.findMany({
+          where: { projectId: project.id, name: freeName },
+        }),
+      ).toHaveLength(0);
+    }
+
+    // ---- bulk delete by pathPrefix (one protected prompt in the folder) ----
+    {
+      const folder = `folder-${uuidv4()}`;
+      const protectedInFolder = `${folder}/locked`;
+      const freeInFolder = `${folder}/free`;
+      const protectedV1 = await seedPromptVersion(
+        project.id,
+        protectedInFolder,
+      );
+      const freeV1 = await seedPromptVersion(project.id, freeInFolder);
+      await protectPromptName(project.id, protectedInFolder);
+
+      // A single protected prompt in the folder must reject the whole delete,
+      // and NO prompt in the folder may be removed.
+      await expect(
+        caller.prompts.delete({
+          projectId: project.id,
+          pathPrefix: folder,
+        }),
+      ).rejects.toMatchObject(FORBIDDEN);
+      expect(
+        await prisma.prompt.findUnique({ where: { id: protectedV1.id } }),
+      ).not.toBeNull();
+      expect(
+        await prisma.prompt.findUnique({ where: { id: freeV1.id } }),
+      ).not.toBeNull();
+    }
+
+    // ---- deleteVersion ----
+    {
+      const protectedName = `dv-locked-${uuidv4()}`;
+      const freeName = `dv-free-${uuidv4()}`;
+      const lockedV1 = await seedPromptVersion(project.id, protectedName);
+      const freeV1 = await seedPromptVersion(project.id, freeName);
+      await protectPromptName(project.id, protectedName);
+
+      await expect(
+        caller.prompts.deleteVersion({
+          projectId: project.id,
+          promptVersionId: lockedV1.id,
+        }),
+      ).rejects.toMatchObject(FORBIDDEN);
+      expect(
+        await prisma.prompt.findUnique({ where: { id: lockedV1.id } }),
+      ).not.toBeNull();
+
+      await caller.prompts.deleteVersion({
+        projectId: project.id,
+        promptVersionId: freeV1.id,
+      });
+      expect(
+        await prisma.prompt.findUnique({ where: { id: freeV1.id } }),
+      ).toBeNull();
+    }
+
+    // ---- setLabels ----
+    {
+      const protectedName = `sl-locked-${uuidv4()}`;
+      const freeName = `sl-free-${uuidv4()}`;
+      const lockedV1 = await seedPromptVersion(project.id, protectedName);
+      const freeV1 = await seedPromptVersion(project.id, freeName);
+      await protectPromptName(project.id, protectedName);
+
+      await expect(
+        caller.prompts.setLabels({
+          projectId: project.id,
+          promptId: lockedV1.id,
+          labels: ["staging"],
+        }),
+      ).rejects.toMatchObject(FORBIDDEN);
+      expect(
+        (await prisma.prompt.findUnique({ where: { id: lockedV1.id } }))
+          ?.labels,
+      ).not.toContain("staging");
+
+      await caller.prompts.setLabels({
+        projectId: project.id,
+        promptId: freeV1.id,
+        labels: ["staging"],
+      });
+      expect(
+        (await prisma.prompt.findUnique({ where: { id: freeV1.id } }))?.labels,
+      ).toContain("staging");
+    }
+
+    // ---- updateTags ----
+    {
+      const protectedName = `ut-locked-${uuidv4()}`;
+      const freeName = `ut-free-${uuidv4()}`;
+      const lockedV1 = await seedPromptVersion(project.id, protectedName);
+      const freeV1 = await seedPromptVersion(project.id, freeName);
+      await protectPromptName(project.id, protectedName);
+
+      await expect(
+        caller.prompts.updateTags({
+          projectId: project.id,
+          name: protectedName,
+          tags: ["new-tag"],
+        }),
+      ).rejects.toMatchObject(FORBIDDEN);
+      expect(
+        (await prisma.prompt.findUnique({ where: { id: lockedV1.id } }))?.tags,
+      ).not.toContain("new-tag");
+
+      await caller.prompts.updateTags({
+        projectId: project.id,
+        name: freeName,
+        tags: ["new-tag"],
+      });
+      expect(
+        (await prisma.prompt.findUnique({ where: { id: freeV1.id } }))?.tags,
+      ).toContain("new-tag");
+    }
+
+    // ---- duplicatePrompt (into a protected target name) ----
+    {
+      const protectedTarget = `dup-target-locked-${uuidv4()}`;
+      const freeTarget = `dup-target-free-${uuidv4()}`;
+      // The SOURCE we duplicate FROM is unprotected; only the TARGET name is
+      // protected. Duplicating INTO a protected name must be rejected.
+      const source = await seedPromptVersion(
+        project.id,
+        `dup-source-${uuidv4()}`,
+      );
+      await protectPromptName(project.id, protectedTarget);
+
+      await expect(
+        caller.prompts.duplicatePrompt({
+          projectId: project.id,
+          promptId: source.id,
+          name: protectedTarget,
+          isSingleVersion: true,
+        }),
+      ).rejects.toMatchObject(FORBIDDEN);
+      expect(
+        await prisma.prompt.findMany({
+          where: { projectId: project.id, name: protectedTarget },
+        }),
+      ).toHaveLength(0);
+
+      // Unprotected target: duplication succeeds.
+      const duplicated = await caller.prompts.duplicatePrompt({
+        projectId: project.id,
+        promptId: source.id,
+        name: freeTarget,
+        isSingleVersion: true,
+      });
+      expect(duplicated).toMatchObject({ name: freeTarget });
+    }
   });
 });

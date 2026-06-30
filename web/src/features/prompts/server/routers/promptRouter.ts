@@ -37,6 +37,7 @@ import {
   getObservationMetricsForPrompts,
   getAggregatedScoresForPrompts,
   postgresSearchCondition,
+  assertEntityEditable,
 } from "@langfuse/shared/src/server";
 import { aggregateScores } from "@/src/features/scores/lib/aggregateScores";
 import { TRPCError } from "@trpc/server";
@@ -363,6 +364,15 @@ export const promptRouter = createTRPCRouter({
         scope: "prompts:CUD",
       });
 
+      // Source control: block duplicating INTO a protected target name.
+      // (Reading FROM a protected source prompt is allowed.)
+      await assertEntityEditable({
+        prisma: ctx.prisma,
+        projectId: input.projectId,
+        entityType: "PROMPT",
+        entityName: input.name,
+      });
+
       const prompt = await duplicatePrompt({
         projectId: input.projectId,
         promptId: input.promptId,
@@ -530,6 +540,17 @@ export const promptRouter = createTRPCRouter({
           },
         });
 
+        // Source control: reject the whole delete if ANY targeted prompt is
+        // protected. Covers both the single-name and bulk pathPrefix cases.
+        for (const targetName of new Set(prompts.map((p) => p.name))) {
+          await assertEntityEditable({
+            prisma: ctx.prisma,
+            projectId,
+            entityType: "PROMPT",
+            entityName: targetName,
+          });
+        }
+
         const dependents = await ctx.prisma.$queryRaw<
           {
             parent_name: string;
@@ -667,6 +688,14 @@ export const promptRouter = createTRPCRouter({
           },
         });
         const { name: promptName, version, labels } = promptVersion;
+
+        // Source control: block deleting a version of a protected prompt.
+        await assertEntityEditable({
+          prisma: ctx.prisma,
+          projectId,
+          entityType: "PROMPT",
+          entityName: promptName,
+        });
 
         // Check if prompt has a protected label
         const { hasProtectedLabels, protectedLabels } =
@@ -831,6 +860,15 @@ export const promptRouter = createTRPCRouter({
         }
 
         const { name: promptName } = toBeLabeledPrompt;
+
+        // Source control: block changing labels on a protected prompt.
+        await assertEntityEditable({
+          prisma: ctx.prisma,
+          projectId,
+          entityType: "PROMPT",
+          entityName: promptName,
+        });
+
         const newLabelSet = new Set(input.labels);
         const newLabels = [...newLabelSet];
 
@@ -1091,6 +1129,14 @@ export const promptRouter = createTRPCRouter({
         session: ctx.session,
         projectId,
         scope: "objects:tag",
+      });
+
+      // Source control: block changing tags on a protected prompt.
+      await assertEntityEditable({
+        prisma: ctx.prisma,
+        projectId,
+        entityType: "PROMPT",
+        entityName: promptName,
       });
 
       try {
