@@ -242,6 +242,15 @@ References between entities serialize as the target's **`sourceControlId` UUID**
 ### 6.4 Merge = release (intentional simplification of Retool)
 Working files are edited in place on feature branches (readable PR diffs). **On observing its own merged PR, the authoring instance's Publisher** (D9): allocates the next **release version** (§6.5), writes the signed `dist/.../<release>` snapshot, and updates the authoring instance's manifest. No separate "create release" ceremony. (Documented divergence from Retool; revisit if teams want to batch commits per release.) READ_ONLY instances never perform this step. On the **first protect** in a fresh repo, the Publisher also bootstraps `.gitattributes` (marking positional/generated files `linguist-generated` so PR diffs collapse them), `README.md`, and `.langfuse/source-control.yaml` — mirroring Retool's repo scaffolding (§1.4).
 
+### 6.4.1 First-protect onboarding (three cases) — *Phase-1 implemented & live-validated*
+A user connects a repo (often **empty**) and hands it to Langfuse. The first protect must onboard it. The Publisher branches on repo state (detected via `getHeadShaOrNull(defaultBranch)`, which returns `null` when the default-branch ref is absent):
+
+1. **Empty repo (no default-branch ref).** Initialize the default branch with **bootstrap scaffolding only** (`.gitattributes`, `README.md`, `.langfuse/source-control.yaml`), then run the normal branch → commit → PR for the prompt off that new base. This preserves the invariant that *every entity change is a reviewable PR* (the scaffolding init is the one exception — there is no base to PR against yet).
+2. **Non-empty repo, first protect for the org** (no prior `ProtectedEntity`). The default branch exists, so no init; the bootstrap files are included **in the feature/PR commit** alongside the prompt.
+3. **Non-empty repo, subsequent protect.** Feature/PR commit carries the prompt files only.
+
+> **GitHub API constraint (learned via live validation):** the Git Data API (blobs/trees/commits) returns **`409 "Git Repository is empty"`** on a repo with zero commits — you **cannot** create the first commit through it. The empty-repo initialization (case 1) therefore uses the **Contents API** (`PUT /repos/{owner}/{repo}/contents/{path}`), which creates the initial commit and the default branch; all later commits use the Git Data API. The whole protect → PR → merge → sync → idempotent-resync loop has been validated end-to-end against a real GitHub repo for both the empty and non-empty paths.
+
 ### 6.5 Released-version identity (canonical)
 **One integer governs everything cross-instance.** The repo is the sole authority:
 - **`release version` = `max(dist/<projectKey>/<type>/<name>/*) + 1`**, allocated **transactionally by the Publisher** at merge time. Because only one instance publishes (D9), there is no cross-instance race.
@@ -358,6 +367,8 @@ The `VERSION_CONTROL_LOCKED` analog, **env-authoritative** (`LANGFUSE_SC_INSTANC
 
 ### 12.4 Protected-write enforcement (new)
 A shared helper `ProtectedEntityService.assertEditable(logicalId, instanceMode)` is called at the top of each protected entity's **create/update/delete** tRPC procedure **and** public-API handler, throwing a typed `SourceControlProtectedError` carrying a "create a branch" affordance. Worked example: `promptRouter` create/update/delete. Routers that must adopt it: prompts, datasets, dataset-items, evaluators (`EvalTemplate`), eval-jobs (`JobConfiguration`), plus the prompt-label mutation path. **`applyToDb` (sync) bypasses this guard by design** (the repo is the authority).
+
+> **Phase-1 precision (learned via runtime validation):** "create/update/delete" is not literally three procedures — the guard must be enforced at **every mutating entry point**, including ones that don't route through the shared action functions. For prompts the full set is `create`, `delete`, `deleteVersion`, `setLabels`, `updateTags`, and `duplicate*` (and the public REST handlers). A first cut that guarded only the `createPrompt`/`updatePrompts`/`deletePrompt` action files left the **inlined** tRPC router mutations (`deleteVersion`, `setLabels`, `updateTags`, `delete`, `duplicate`) unguarded — so a protected prompt was still mutable via the existing prompt UI. This is now closed for prompts and runtime-tested; **datasets/evaluators/eval-jobs must audit their router surfaces the same way** when they adopt the guard. Known remaining gap: `duplicateFolder` (target names computed inside the action) is not yet guarded — guard the computed target names there as a follow-up.
 
 ---
 
